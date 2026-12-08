@@ -282,7 +282,23 @@ export class Sound {
         break
       }
       case 'bell': {
-        ;[1, 2.4, 3.9].forEach((m, i) => this.tone({ t, type: 'sine', f: 220 * m, d: 2.5 - i * 0.6, v: 0.12 / (i + 1), rev: 0.9 }))
+        // Deep resonant gothic cathedral bronze bell (authentic minor-third bell partials + clapper impact)
+        const f0 = 146.83 * (opt.pitch || 1) // D3 heavy bronze church bell
+        const partials = [
+          [0.5, 3.6, 0.24],   // hum tone (octave below)
+          [1.0, 3.1, 0.30],   // prime / fundamental
+          [1.183, 2.5, 0.20], // minor third tierce (iconic gothic bell timbre)
+          [1.506, 2.0, 0.14], // fifth quint
+          [2.0, 1.7, 0.16],   // nominal octave
+          [2.514, 1.2, 0.09], // upper bronze shimmer
+          [3.011, 0.9, 0.07],
+        ]
+        for (const [m, dur, vol] of partials) {
+          this.tone({ t, type: 'sine', f: f0 * m, d: dur, v: vol, rev: 1.0 })
+        }
+        // Heavy iron clapper strike transient
+        this.tone({ t, type: 'triangle', f: f0 * 2.01, f2: f0 * 1.98, a: 0.002, d: 0.28, v: 0.22, rev: 0.9 })
+        this.burst({ t, a: 0.002, d: 0.16, v: 0.38, type: 'bandpass', f: 1500, f2: 520, q: 1.6, rev: 0.8 })
         break
       }
     }

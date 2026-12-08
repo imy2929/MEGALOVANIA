@@ -1,9 +1,77 @@
-import { W, H, SPECS, basePose, drawCharacter, paintTitle } from './art.js'
+import { W, H, loadAssets, paintTitle } from './art.js'
 import { Game, fmtTime } from './game.js'
 import { Sound } from './audio.js'
 import { messages } from './i18n.js'
 
-const palcade = await Palcade.init({ startScreen: true })
+function createStandalonePalcade() {
+  const down = new Set()
+  const justDown = new Set()
+  window.addEventListener('keydown', (e) => {
+    if (!down.has(e.code)) justDown.add(e.code)
+    down.add(e.code)
+  })
+  window.addEventListener('keyup', (e) => down.delete(e.code))
+  window.addEventListener('blur', () => { down.clear(); justDown.clear() })
+  // Clear edge-triggered presses at the end of each animation frame
+  const origRaf = window.requestAnimationFrame.bind(window)
+  window.requestAnimationFrame = (cb) => origRaf((ts) => { cb(ts); justDown.clear() })
+
+  const keyLabel = (code) => {
+    if (!code) return ''
+    if (code.startsWith('Key')) return code.slice(3)
+    if (code.startsWith('Digit')) return code.slice(5)
+    return { Space: 'Space', ShiftLeft: 'L-Shift', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Escape: 'Esc' }[code] || code
+  }
+
+  return {
+    i18n: {
+      async create({ messages }) {
+        let locale = (navigator.language || 'ja').startsWith('ja') ? 'ja' : 'en'
+        const listeners = []
+        return {
+          get locale() { return locale },
+          t(k, v) {
+            let s = (messages[locale] && messages[locale][k]) || (messages.en && messages.en[k]) || k
+            if (v) for (const [vk, vv] of Object.entries(v)) s = s.replaceAll(`{${vk}}`, vv)
+            return s
+          },
+          setLocale(l) { locale = l; listeners.forEach((fn) => fn(l)) },
+          onChange(fn) { listeners.push(fn) },
+        }
+      },
+    },
+    world: { analytics: { logOnboardingFunnelStep() {}, logFunnelStep() {} } },
+    gameservice: {
+      async start() {},
+      async finish() {},
+      save: {
+        async get(k) { try { return JSON.parse(localStorage.getItem('cr_' + k)) } catch { return null } },
+        async set(k, v) { try { localStorage.setItem('cr_' + k, JSON.stringify(v)) } catch {} },
+      },
+      scores: { async submit() {} },
+    },
+    input: {
+      create(cfg) {
+        return {
+          pressed(a) { const ks = cfg[a]?.keys; return !!ks && ks.some((c) => justDown.has(c)) },
+          held(a) { const ks = cfg[a]?.keys; return !!ks && ks.some((c) => down.has(c)) },
+          stick() { return { x: 0, y: 0 } },
+          label(a) { const ks = cfg[a]?.keys; return ks && ks[0] ? keyLabel(ks[0]) : '' },
+          dispose() {},
+        }
+      },
+    },
+    async ready() {},
+  }
+}
+
+let palcade
+try {
+  palcade = await Palcade.init({ startScreen: true })
+} catch (e) {
+  console.info('Running in standalone mode (outside Palcade):', e?.message || e)
+  palcade = createStandalonePalcade()
+}
 const text = await palcade.i18n.create({ messages })
 const t = (k, v) => text.t(k, v)
 const analytics = palcade.world.analytics
@@ -281,20 +349,38 @@ function saveKeys() {
   palcade.gameservice.save.set('keys', keys).catch((e) => console.warn('save failed', e))
 }
 
+// ---------- practice boss-picker dock ----------
+$('btnPickBoss1').onclick = () => challenge('boss1')
+$('btnPickBoss2').onclick = () => challenge('boss2')
+$('btnPickRush').onclick = () => challenge('rush')
+
+window.addEventListener('keydown', (e) => {
+  if (screen !== 'play' || !game || game.mode !== 'practice') return
+  if (e.code === 'Digit1' || e.code === 'Numpad1') { e.preventDefault(); challenge('boss1') }
+  else if (e.code === 'Digit2' || e.code === 'Numpad2') { e.preventDefault(); challenge('boss2') }
+  else if (e.code === 'Digit3' || e.code === 'Numpad3') { e.preventDefault(); challenge('rush') }
+  else if (e.code === 'ArrowUp' || e.code === 'Enter') {
+    const pt = game.activePortal()
+    if (pt) { e.preventDefault(); challenge(pt.id) }
+  }
+})
+
 // ---------- pause ----------
-setMenu('pause', [$('btnResume'), $('btnRetryBoss'), $('btnPauseTitle')])
+setMenu('pause', [$('btnResume'), $('btnRetryBoss'), $('btnPausePractice'), $('btnPauseTitle')])
 $('btnResume').onclick = () => resume()
 $('btnRetryBoss').onclick = () => { sound.play('confirm'); retryBoss(false) }
+$('btnPausePractice').onclick = () => { sound.play('back'); returnToPractice() }
 $('btnPauseTitle').onclick = () => { sound.play('back'); abandonToTitle() }
 $('btnPause').onclick = () => { if (screen === 'play') pause() }
 
 // ---------- results ----------
-setMenu('result', [$('btnRetry'), $('btnResultTitle')])
+setMenu('result', [$('btnRetry'), $('btnResultPractice'), $('btnResultTitle')])
 $('btnRetry').onclick = () => {
   sound.play('confirm')
-  if (lastResult && lastResult.win) startRun()
+  if (lastResult && lastResult.win) challenge(lastChallenge)
   else retryBoss(true)
 }
+$('btnResultPractice').onclick = () => { sound.play('back'); enterPractice() }
 $('btnResultTitle').onclick = () => { sound.play('back'); toTitle() }
 
 // ---------------- i18n render ----------------
@@ -317,7 +403,11 @@ function renderText() {
   $('pauseTitle').textContent = t('paused')
   $('btnResume').textContent = t('resume')
   $('btnRetryBoss').textContent = t('retryBoss')
+  $('btnPausePractice').textContent = t('toPractice')
   $('btnPauseTitle').textContent = t('toTitle')
+  $('btnPickBoss1').textContent = t('btnBoss1')
+  $('btnPickBoss2').textContent = t('btnBoss2')
+  $('btnPickRush').textContent = t('btnRush')
   $('btnPause').setAttribute('aria-label', t('paused'))
   renderResult()
   if (screen === 'interlude') $('interText').textContent = t('nextNight')
@@ -327,11 +417,18 @@ text.onChange(renderText)
 // ---------------- game flow ----------------
 let game = null
 let runId = null
+let runMode = 'rush' // 'single' | 'rush'
+let lastChallenge = 'rush'
 let bossSnapshot = null
 let continues = 0
 let lastResult = null
 let interT = 0
 let busy = false
+
+function updatePracticeBar() {
+  const show = screen === 'play' && game && game.mode === 'practice'
+  $('practiceBar').classList.toggle('show', !!show)
+}
 
 const env = {
   sound,
@@ -340,8 +437,9 @@ const env = {
   onBossDefeated(i) {
     if (runId) analytics.logFunnelStep('Run', runId, i + 2, i === 0 ? 'Beat Shigure' : 'Beat Vermilla')
     analytics.logOnboardingFunnelStep(i + 3, i === 0 ? 'Beat boss 1' : 'Beat boss 2')
-    if (i === 0) {
+    if (runMode === 'rush' && i === 0) {
       showScreen('interlude')
+      updatePracticeBar()
       $('interText').textContent = t('nextNight')
       interT = 0
       sound.play('bell')
@@ -354,9 +452,28 @@ const env = {
   },
 }
 
+function enterPractice() {
+  sound.resume()
+  sound.music.gain.setTargetAtTime(0.42, sound.ctx.currentTime, 0.05)
+  if (!game) game = new Game(env)
+  makePlayInput()
+  game.startPractice()
+  showScreen('play')
+  updatePracticeBar()
+}
+
 async function startRun() {
   if (busy) return
+  sound.resume()
+  sound.play('confirm')
+  enterPractice()
+}
+
+async function challenge(choice) {
+  if (busy) return
   busy = true
+  lastChallenge = choice
+  runMode = choice === 'rush' ? 'rush' : 'single'
   sound.resume()
   sound.play('confirm')
   try {
@@ -370,13 +487,14 @@ async function startRun() {
   if (!game) game = new Game(env)
   game.newRun()
   continues = 0
-  beginBoss(0)
+  beginBoss(choice === 'boss2' ? 1 : 0)
 }
 function beginBoss(i) {
   bossSnapshot = { stage: i, stats: { ...game.stats } }
   makePlayInput()
   game.startBoss(i)
   showScreen('play')
+  updatePracticeBar()
 }
 async function retryBoss(afterFinish) {
   if (busy) return
@@ -390,7 +508,11 @@ async function retryBoss(afterFinish) {
   beginBoss(bossSnapshot.stage)
 }
 function pause() {
+  const inPractice = game && game.mode === 'practice'
+  $('btnRetryBoss').style.display = inPractice ? 'none' : ''
+  $('btnPausePractice').style.display = inPractice ? 'none' : ''
   showScreen('pause')
+  updatePracticeBar()
   sound.play('select')
   sound.music.gain.setTargetAtTime(0.12, sound.ctx.currentTime, 0.05)
 }
@@ -398,6 +520,12 @@ function resume() {
   sound.play('confirm')
   sound.music.gain.setTargetAtTime(0.42, sound.ctx.currentTime, 0.05)
   showScreen('play')
+  updatePracticeBar()
+}
+async function returnToPractice() {
+  sound.music.gain.setTargetAtTime(0.42, sound.ctx.currentTime, 0.05)
+  await palcade.gameservice.finish().catch((e) => console.warn(e))
+  enterPractice()
 }
 async function abandonToTitle() {
   sound.music.gain.setTargetAtTime(0.42, sound.ctx.currentTime, 0.05)
@@ -407,12 +535,14 @@ async function abandonToTitle() {
 function toTitle() {
   disposePlayInput()
   showScreen('title')
+  updatePracticeBar()
   renderText()
   sound.playMusic('title')
 }
 
 async function finishRun(win) {
   disposePlayInput()
+  updatePracticeBar()
   const s = game.stats
   let pts = 100 - s.damage * 0.35 + s.parries * 3 - Math.max(0, s.time - 150) / 3 - continues * 20
   if (!win) pts = -1
@@ -420,12 +550,14 @@ async function finishRun(win) {
   let newBest = false
   if (win) {
     sound.sting('win')
-    if (!best || !best.time || s.time < best.time) {
-      newBest = true
-      best = { time: s.time, rank }
-      palcade.gameservice.save.set('best', best).catch((e) => console.warn(e))
+    if (runMode === 'rush') {
+      if (!best || !best.time || s.time < best.time) {
+        newBest = true
+        best = { time: s.time, rank }
+        palcade.gameservice.save.set('best', best).catch((e) => console.warn(e))
+      }
+      palcade.gameservice.scores.submit(Math.round(s.time * 1000), { order: 'asc' }).catch((e) => console.warn(e))
     }
-    palcade.gameservice.scores.submit(Math.round(s.time * 1000), { order: 'asc' }).catch((e) => console.warn(e))
     if (runId) analytics.logFunnelStep('Run', runId, 4, 'Cleared')
   } else {
     sound.sting('lose')
@@ -452,62 +584,91 @@ function renderResult() {
   $('rRankRow').style.display = r.win ? '' : 'none'
   $('newBest').textContent = r.newBest ? t('newBest') : ''
   $('btnRetry').textContent = r.win ? t('retry') : t('retryFromBoss')
+  $('btnResultPractice').textContent = t('toPractice')
   $('btnResultTitle').textContent = t('toTitle')
 }
 
 // ---------------- title scene ----------------
-const titleBg = paintTitle()
+let titleBg = null
 const titleFx = []
 let titleT = 0
 function drawTitle(dt) {
   titleT += dt
-  ctx.drawImage(titleBg, 0, 0, W, H)
-  // moon pulse
+  if (!titleBg) titleBg = paintTitle()
+  // Subtle slow cinematic breathing zoom on the key visual
+  const zoom = 1.015 + Math.sin(titleT * 0.45) * 0.008
+  const ox = (W - W * zoom) / 2
+  const oy = (H - H * zoom) / 2
+  ctx.drawImage(titleBg, ox, oy, W * zoom, H * zoom)
+
+  // Subtle right-side contrast scrim so title logo & menu read crisply over the blazing crimson wing
+  const scrim = ctx.createLinearGradient(520, 0, W, 0)
+  scrim.addColorStop(0, 'rgba(6,2,10,0)')
+  scrim.addColorStop(0.45, 'rgba(8,2,12,0.34)')
+  scrim.addColorStop(1, 'rgba(6,2,10,0.48)')
+  ctx.fillStyle = scrim
+  ctx.fillRect(520, 0, W - 520, H)
+
+  // Pulsing flame-wing & crimson-eye shimmer matching the key visual
   ctx.globalCompositeOperation = 'lighter'
-  const g = ctx.createRadialGradient(900, 250, 100, 900, 250, 330)
-  g.addColorStop(0, `rgba(255,60,90,${0.12 + Math.sin(titleT * 1.2) * 0.05})`)
-  g.addColorStop(1, 'rgba(0,0,0,0)')
-  ctx.fillStyle = g
-  ctx.fillRect(500, 0, 780, 600)
+  const wg = ctx.createRadialGradient(900, 285, 30, 900, 285, 330)
+  wg.addColorStop(0, `rgba(255,90,35,${0.14 + Math.sin(titleT * 2.2) * 0.05})`)
+  wg.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = wg
+  ctx.fillRect(540, 0, 740, 620)
+
+  const eg = ctx.createRadialGradient(274, 200, 4, 274, 200, 68)
+  eg.addColorStop(0, `rgba(255,75,30,${0.22 + Math.sin(titleT * 3.4) * 0.08})`)
+  eg.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = eg
+  ctx.fillRect(190, 120, 170, 170)
   ctx.globalCompositeOperation = 'source-over'
-  // drifting petals and bats
-  if (Math.random() < dt * 14) titleFx.push({ k: Math.random() < 0.8 ? 'petal' : 'bat', x: Math.random() < 0.5 ? -20 : Math.random() * W, y: Math.random() * 300 - 40, vx: 40 + Math.random() * 60, vy: 20 + Math.random() * 40, r: Math.random() * 6, life: 12 })
+
+  // Rising glowing fire embers, crimson petals, and distant bats following the flame wing sweep
+  if (Math.random() < dt * 18) {
+    const r = Math.random()
+    const k = r < 0.62 ? 'ember' : r < 0.85 ? 'petal' : 'bat'
+    titleFx.push({
+      k,
+      x: k === 'ember' ? 320 + Math.random() * 940 : Math.random() < 0.45 ? -20 : Math.random() * W,
+      y: k === 'ember' ? H * 0.45 + Math.random() * (H * 0.6) : Math.random() * 340 - 40,
+      vx: k === 'ember' ? 45 + Math.random() * 75 : 40 + Math.random() * 60,
+      vy: k === 'ember' ? -(45 + Math.random() * 75) : 14 + Math.random() * 32,
+      r: Math.random() * 6,
+      s: 2 + Math.random() * 3.5,
+      life: 11,
+    })
+  }
   for (const p of titleFx) {
-    p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt + Math.sin(titleT * 2 + p.r) * 0.3; p.r += dt * 3
+    p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt + Math.sin(titleT * 2 + p.r) * 0.4; p.r += dt * 3
     if (p.k === 'petal') {
-      ctx.fillStyle = '#ff9ab8'
-      ctx.globalAlpha = 0.8
-      ctx.beginPath(); ctx.ellipse(p.x, p.y, 4, 2 + Math.abs(Math.sin(p.r)) * 1.5, p.r, 0, Math.PI * 2); ctx.fill()
+      ctx.fillStyle = '#ff4d7a'
+      ctx.globalAlpha = 0.78
+      ctx.beginPath(); ctx.ellipse(p.x, p.y, p.s * 1.4, p.s * 0.55 + Math.abs(Math.sin(p.r)) * 1.2, p.r, 0, Math.PI * 2); ctx.fill()
+    } else if (p.k === 'ember') {
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.fillStyle = p.s > 3.6 ? '#ffd166' : '#ff5528'
+      ctx.globalAlpha = 0.85 * Math.min(1, p.life / 2)
+      ctx.beginPath()
+      ctx.moveTo(p.x, p.y - p.s * 0.9); ctx.lineTo(p.x + p.s * 0.45, p.y); ctx.lineTo(p.x, p.y + p.s * 0.9); ctx.lineTo(p.x - p.s * 0.45, p.y)
+      ctx.closePath(); ctx.fill()
+      ctx.globalCompositeOperation = 'source-over'
     } else {
-      ctx.fillStyle = '#05020a'
-      ctx.globalAlpha = 1
+      ctx.fillStyle = '#07030e'
+      ctx.globalAlpha = 0.9
       const f = Math.sin(titleT * 18 + p.r) * 5
       ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - 9, p.y - f); ctx.lineTo(p.x - 4, p.y + 2); ctx.lineTo(p.x, p.y + 3); ctx.lineTo(p.x + 4, p.y + 2); ctx.lineTo(p.x + 9, p.y - f); ctx.fill()
     }
   }
   ctx.globalAlpha = 1
-  for (let i = titleFx.length - 1; i >= 0; i--) if (titleFx[i].life <= 0 || titleFx[i].x > W + 30 || titleFx[i].y > H) titleFx.splice(i, 1)
-  // Noctia standing on the cliff, cape in the wind
-  const p = basePose()
-  p.bob = Math.sin(titleT * 1.6) * 1.5
-  p.wind = 0.7 + Math.sin(titleT * 1.3) * 0.2
-  p.flutter = 1.2
-  p.lean = 0.05
-  p.shF = 0.9; p.elF = 0.3; p.wpn = 1.4
-  p.shB = -0.2; p.elB = 0.4
-  p.legF = 0.18; p.legB = -0.14
-  ctx.save()
-  ctx.translate(330, 600)
-  ctx.scale(3.1, 3.1)
-  ctx.globalCompositeOperation = 'lighter'
-  const ag = ctx.createRadialGradient(0, -50, 4, 0, -50, 70)
-  ag.addColorStop(0, 'rgba(255,40,80,0.25)')
-  ag.addColorStop(1, 'rgba(0,0,0,0)')
-  ctx.fillStyle = ag
-  ctx.fillRect(-80, -130, 160, 160)
-  ctx.globalCompositeOperation = 'source-over'
-  drawCharacter(ctx, SPECS.noctia, p, 0, 0, 1, null, titleT)
-  ctx.restore()
+  for (let i = titleFx.length - 1; i >= 0; i--) if (titleFx[i].life <= 0 || titleFx[i].x > W + 30 || titleFx[i].y > H + 30 || titleFx[i].y < -60) titleFx.splice(i, 1)
+
+  // Subtle right-side dark radial vignette behind UI for maximum typography legibility
+  const uiVig = ctx.createRadialGradient(930, 380, 60, 930, 380, 420)
+  uiVig.addColorStop(0, 'rgba(6,2,14,0.45)')
+  uiVig.addColorStop(1, 'rgba(6,2,14,0)')
+  ctx.fillStyle = uiVig
+  ctx.fillRect(520, 0, 760, H)
 }
 
 function drawInterlude(dt) {
@@ -585,7 +746,11 @@ function frame(now) {
 window.addEventListener('blur', () => { if (screen === 'play' && game && game.state === 'fight') pause() })
 document.addEventListener('visibilitychange', () => { if (document.hidden && screen === 'play' && game && game.state === 'fight') pause() })
 
-await document.fonts.ready.catch(() => {})
+await Promise.all([
+  document.fonts.ready.catch(() => {}),
+  loadAssets(),
+])
+titleBg = paintTitle()
 renderText()
 showScreen('title')
 sound.playMusic('title')
@@ -593,3 +758,18 @@ requestAnimationFrame(frame)
 await palcade.ready()
 // expose for automated checks
 window.__crimson = { get game() { return game }, get screen() { return screen } }
+
+const preview = new URLSearchParams(location.search).get('preview')
+if (['boss1', 'boss2', 'ult', 'whip', 'swords', 'bell', 'iai', 'thousand'].includes(preview)) {
+  if (!game) game = new Game(env)
+  game.newRun()
+  const isB1 = preview === 'boss1' || preview === 'iai' || preview === 'thousand'
+  beginBoss(isB1 ? 0 : 1)
+  if (preview !== 'boss1' && preview !== 'boss2') {
+    game.state = 'fight'; game.fade = 0; game.banner = null; game.cutinData = null
+    game.boss.active = true
+    const map = { ult: 'ultimate', whip: 'whipAtk', swords: 'swords', bell: 'pillars', iai: 'iai', thousand: 'thousand' }
+    game.boss.routine = game.boss[map[preview]]()
+    game.boss.waitT = 0; game.boss.waitFn = null
+  }
+}
