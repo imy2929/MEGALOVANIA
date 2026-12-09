@@ -109,6 +109,11 @@ const PC = {
   dashV: 1118, dashT: 0.17, dashCD: 0.15, dashIF: 0.16, parryWin: 0.24,
 }
 
+// air dashes allowed before landing
+const AIR_DASHES = 3
+// after a parry, every hit is blocked with no damage for this long (seconds)
+const PARRY_SHIELD = 3
+
 class Player {
   constructor(g) {
     this.g = g
@@ -117,13 +122,13 @@ class Player {
   }
   reset() {
     this.x = 260; this.y = GROUND; this.vx = 0; this.vy = 0
-    this.dir = 1; this.onGround = true; this.jumps = 0; this.airDashes = 1
+    this.dir = 1; this.onGround = true; this.jumps = 0; this.airDashes = AIR_DASHES
     this.hp = 100; this.maxHp = 100; this.hpShown = 100; this.hpHold = 0
     this.dashT = 0; this.dashCD = 0; this.dashIF = 0; this.dashBuf = 0; this.dashDir = 1; this.dashMileIdx = 0
     this.attackT = -1; this.attackKind = 0; this.combo = 0; this.comboWindow = 0; this.hitSet = new Set()
     this.guarding = false; this.parryT = 0; this.guardFlash = 0; this.guardComboT = 0
     this.crouch = false
-    this.iframes = 0; this.hurtT = 0; this.dead = false; this.deadT = 0
+    this.iframes = 0; this.hurtT = 0; this.dead = false; this.deadT = 0; this.parryShield = 0
     this.coyote = 0; this.jumpBuf = 0; this.runPh = 0; this.t = 0; this.landT = 0
     this.afterT = 0; this.pose = basePose(); this.flash = 0; this.parryCue = 0; this.squash = 1
     // Layer 1 feedback: visual-only spring recoil & squash-stretch (never alters hitbox coords!)
@@ -146,6 +151,7 @@ class Player {
     const g = this.g
     this.t += dt
     this.iframes = Math.max(0, this.iframes - dt)
+    this.parryShield = Math.max(0, (this.parryShield || 0) - dt)
     this.dashCD = Math.max(0, this.dashCD - dt)
     this.dashIF = Math.max(0, this.dashIF - dt)
     this.parryT = Math.max(0, this.parryT - dt)
@@ -308,7 +314,7 @@ class Player {
         g.sound.play('land')
         g.vfx.spawnDustPuff(this.x, GROUND, 0, 5)
       }
-      this.vy = 0; this.onGround = true; this.jumps = 0; this.airDashes = 1
+      this.vy = 0; this.onGround = true; this.jumps = 0; this.airDashes = AIR_DASHES
     } else {
       this.onGround = false
     }
@@ -394,6 +400,38 @@ class Player {
     }
     this.pose = p
   }
+  // golden-crimson rose barrier while the post-parry shield lasts; blinks in its last half second
+  drawShield(ctx) {
+    const k = this.parryShield
+    if (k < 0.5 && Math.floor(this.t * 16) % 2 === 0) return
+    const a = Math.min(1, k / 0.5) * 0.9
+    const cx = this.x, cy = this.y - 66, t = this.t
+    ctx.save()
+    ctx.globalCompositeOperation = 'lighter'
+    glow(ctx, cx, cy, 96 + Math.sin(t * 6) * 6, '#ff2a55', 0.35 * a)
+    glow(ctx, cx, cy, 64, '#ffd166', 0.25 * a)
+    ctx.translate(cx, cy)
+    ctx.globalAlpha = a
+    ctx.strokeStyle = '#ffd166'
+    ctx.lineWidth = 2
+    ctx.beginPath(); ctx.ellipse(0, 0, 62, 86, 0, 0, TAU); ctx.stroke()
+    ctx.strokeStyle = '#ff6b8a'
+    ctx.lineWidth = 1.2
+    ctx.rotate(t * 1.6)
+    ctx.beginPath()
+    for (let i = 0; i < 6; i++) {
+      const a0 = (i / 6) * TAU
+      ctx.moveTo(Math.cos(a0) * 54, Math.sin(a0) * 76)
+      ctx.lineTo(Math.cos(a0 + TAU / 3) * 54, Math.sin(a0 + TAU / 3) * 76)
+    }
+    ctx.stroke()
+    ctx.fillStyle = '#fff0c4'
+    for (let i = 0; i < 4; i++) {
+      const a0 = (i / 4) * TAU
+      ctx.beginPath(); ctx.arc(Math.cos(a0) * 62, Math.sin(a0) * 86, 3, 0, TAU); ctx.fill()
+    }
+    ctx.restore()
+  }
   draw(ctx) {
     const g = this.g
     const pose = (this.recoilX || this.recoilY || this.recoilRot || this.squashX !== 1 || this.squashY !== 1)
@@ -406,7 +444,8 @@ class Player {
           scaleY: (this.pose.scaleY || 1) * this.squashY,
         }
       : this.pose
-    if (this.iframes > 0 && !this.dead && Math.floor(this.t * 30) % 2 === 0) ctx.globalAlpha = 0.48
+    if (this.parryShield > 0 && !this.dead) this.drawShield(ctx)
+    if (this.iframes > 0 && this.parryShield <= 0 && !this.dead && Math.floor(this.t * 30) % 2 === 0) ctx.globalAlpha = 0.48
     drawCharacter(ctx, this.spec, pose, this.x, this.y, this.dir, null, this.t)
     ctx.globalAlpha = 1
     if (this.flash > 0) {
@@ -2320,6 +2359,7 @@ export class Game {
     const from = h.owner ? h.owner.x : src.x
     const pushDir = p.x >= from ? 1 : -1
     if (p.guarding && p.parryT > 0) return this.parry(h)
+    if (p.parryShield > 0) return this.shieldBlock(h, pushDir)
     if (p.guarding) {
       // Fair Guard Damage Cap: strictly cap chip damage <= 3 per hit, and cut consecutive multi-hit barrage chip to 0!
       const GUARD_DMG_CAP = 3
@@ -2383,9 +2423,23 @@ export class Game {
     for (let i = 0; i < 14; i++) this.particle({ type: 'blood', x: p.x, y: p.y - 54, vx: pushDir * rand(80, 380) + rand(-120, 120), vy: rand(-380, -30), g: 880, life: 0.56, size: rand(3, 6) })
     if (p.hp <= 0) this.killPlayer()
   }
+  // after a parry: the crimson shield blocks every hit with no damage and no knockback
+  shieldBlock(h, pushDir) {
+    const p = this.player
+    p.iframes = 0.12
+    if (h.proj) h.dead = true
+    const gx = p.x + pushDir * -26, gy = p.y - 68
+    this.vfx.spawnGuardBlock(gx, gy, -pushDir, true)
+    for (let i = 0; i < 10; i++) this.spark(gx, gy, rand(-420, 420), rand(-420, 200), i % 2 ? '#ffd166' : '#ff6b8a', 0.32)
+    this.hitstop = Math.max(this.hitstop, 0.03)
+    this.shake(2.5)
+    if (this.time - (this.lastShieldSfx || -1) > 0.08) { this.sound.play('guard'); this.lastShieldSfx = this.time }
+    this.text(p.x, p.y - 118, this.env.t('shieldTxt'), '#ffd166', 18, 0.5, { vx: 0, vy: -100, g: 120, pop: 1.3 })
+  }
   parry(h) {
     const p = this.player
     this.stats.parries++
+    p.parryShield = PARRY_SHIELD
     p.iframes = 0.45
     p.parryT = 0
     p.parryCue = 0
