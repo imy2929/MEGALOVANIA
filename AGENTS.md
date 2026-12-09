@@ -5,13 +5,16 @@
 ## 構成
 - `index.html` / `style.css` — DOM の画面（タイトル、キーコンフィグ、ポーズ、リザルト）
 - `js/main.js` — 起動、Palcade SDK、入力（キーコンフィグ）、画面遷移、ゲームループ
-- `js/game.js` — プレイヤー、ボス2体（ジェネレーターで攻撃パターン）、当たり判定、エフェクト、HUD
-- `js/art.js` — キャラ（パーツ組みのリグをコードで描画）と背景（起動時にオフスクリーンへ描画）
+- `js/game.js` — プレイヤー、ボス2体（ジェネレーターで攻撃パターン）、練習場、当たり判定、HUD
+- `js/vfx.js` — エフェクトとカメラ（残像、稲妻、斬撃スミア、衝撃リング、インパクトフレーム、揺れ・ズーム）
+- `js/art.js` — スプライト・背景画像の読み込みと描画（画像がない部分はコード描画）
+- `assets/` — 背景（bg_*.jpg）、ボス肖像（portrait_*.jpg）、キャラのポーズ別スプライト（sprites/<キャラ>/<ポーズ>.png、
+  足元のアンカーとサイズは sprites/manifest.json）
 - `js/audio.js` — Web Audio のシンセ BGM（シーン別）と効果音
 - `js/i18n.js` — 日本語・英語の辞書
 
-最初の版は生成クレジットが 0 だったため、絵と音はすべてコードで作っている。クレジットがあれば
-generate_image / generate_music / generate_sound で差し替えてよい（このアートディレクションに合わせる）。
+絵はユーザーが GitHub（https://github.com/imy2929/MEGALOVANIA、Palcade と紐づけ済み）側で作った画像に差し替え済み。
+音（BGM・効果音）はまだ Web Audio のシンセで、コードで作っている。新しい画像は既存のスプライトとタッチを揃える。
 
 ## Art direction
 - Style line: dark gothic anime illustration, crisp clean lineart, cel shading with soft glow, deep indigo night, violet and crimson highlights, luminous magical effects
