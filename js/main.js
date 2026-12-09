@@ -251,13 +251,13 @@ const screens = { title: $('title'), keys: $('keys'), pause: $('pause'), result:
 let screen = 'loading'
 const menus = {} // screen -> { items: [el], index }
 
-function showScreen(name) {
+function showScreen(name, initialIndex = 0) {
   screen = name
   $('loading').classList.remove('show')
   for (const [k, el] of Object.entries(screens)) el.classList.toggle('show', k === name)
   $('hud').classList.toggle('show', name === 'play' || name === 'pause')
   const m = menus[name]
-  if (m) { m.index = 0; focusMenu(name) }
+  if (m) { m.index = initialIndex; focusMenu(name) }
 }
 function setMenu(name, items) {
   menus[name] = { items, index: 0 }
@@ -404,7 +404,7 @@ $('btnRetry').onclick = () => {
   if (lastResult && lastResult.win) challenge(lastChallenge)
   else retryBoss(true)
 }
-$('btnResultPractice').onclick = () => { sound.play('back'); enterPractice() }
+$('btnResultPractice').onclick = () => { sound.play(lastResult && lastResult.win ? 'confirm' : 'back'); enterPractice() }
 $('btnResultTitle').onclick = () => { sound.play('back'); toTitle() }
 
 // ---------------- i18n render ----------------
@@ -577,7 +577,8 @@ async function finishRun(win) {
   }
   lastResult = { win, time: s.time, damage: s.damage, parries: s.parries, rank, newBest, continues }
   renderResult()
-  showScreen('result')
+  const focusIdx = win ? Math.max(0, menus.result.items.indexOf($('btnResultPractice'))) : 0
+  showScreen('result', focusIdx)
   await palcade.gameservice.finish().catch((e) => console.warn(e))
 }
 function renderResult() {
@@ -597,7 +598,9 @@ function renderResult() {
   $('rRankRow').style.display = r.win ? '' : 'none'
   $('newBest').textContent = r.newBest ? t('newBest') : ''
   $('btnRetry').textContent = r.win ? t('retry') : t('retryFromBoss')
+  $('btnRetry').classList.toggle('primary', !r.win)
   $('btnResultPractice').textContent = t('toPractice')
+  $('btnResultPractice').classList.toggle('primary', r.win)
   $('btnResultTitle').textContent = t('toTitle')
 }
 
