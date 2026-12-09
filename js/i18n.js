@@ -18,7 +18,6 @@ export const messages = {
     act_left: '左',
     act_right: '右',
     act_jump: 'ジャンプ',
-    act_down: 'しゃがみ（下）',
     act_attack: '攻撃',
     act_dash: 'ダッシュ',
     act_guard: 'ガード / パリィ',
@@ -31,7 +30,7 @@ export const messages = {
     toTitle: 'タイトルへ',
     // practice hub
     practiceStage: '序夜　操作練習の回廊',
-    practiceHint: '自由に操作を練習できます。鏡の前で ↑ / Enter、または下のボタン（1・2キー）からボスへ挑めます。',
+    practiceHint: '自由に操作を練習できます。鏡の前で Enter、または下のボタン（1・2キー）からボスへ挑めます。',
     portalEnter: '↑ / Enter で挑む',
     portalBoss1: '第一夜　シグレ',
     portalBoss2: '第二夜　ヴェルミラ',
@@ -102,7 +101,6 @@ export const messages = {
     act_left: 'Left',
     act_right: 'Right',
     act_jump: 'Jump',
-    act_down: 'Crouch (Down)',
     act_attack: 'Attack',
     act_dash: 'Dash',
     act_guard: 'Guard / Parry',
@@ -114,7 +112,7 @@ export const messages = {
     toTitle: 'Back to title',
     // practice hub
     practiceStage: 'Prologue — Sanctuary of Practice',
-    practiceHint: 'Practice controls freely. Press ↑ / Enter at a mirror, or pick a boss below (keys 1–2).',
+    practiceHint: 'Practice controls freely. Press Enter at a mirror, or pick a boss below (keys 1–2).',
     portalEnter: '↑ / Enter to Challenge',
     portalBoss1: 'Night I — Shigure',
     portalBoss2: 'Night II — Vermilla',

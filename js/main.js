@@ -101,21 +101,20 @@ window.addEventListener('pointerdown', unlock)
 window.addEventListener('keydown', unlock)
 
 // ---------------- key config ----------------
-const ACTIONS = ['left', 'right', 'jump', 'down', 'attack', 'dash', 'guard', 'pause']
+const ACTIONS = ['left', 'right', 'jump', 'attack', 'dash', 'guard', 'pause']
 const DEFAULT_KEYS = {
-  left: ['ArrowLeft', 'KeyA'],
-  right: ['ArrowRight', 'KeyD'],
-  jump: ['Space', 'KeyW'],
-  down: ['ArrowDown', 'KeyS'],
-  attack: ['KeyJ', 'KeyZ'],
-  dash: ['ShiftLeft', 'KeyL'],
-  guard: ['KeyK', 'KeyX'],
+  left: ['ArrowLeft', ''],
+  right: ['ArrowRight', ''],
+  jump: ['ArrowUp', ''],
+  attack: ['KeyS', 'Space'],
+  dash: ['ShiftLeft', 'KeyA'],
+  guard: ['ArrowDown', 'KeyD'],
   pause: ['Escape', 'KeyP'],
 }
 let keys = structuredClone(DEFAULT_KEYS)
 let best = {}
 try {
-  const saved = await palcade.gameservice.save.get('keys')
+  const saved = await palcade.gameservice.save.get('keys_v2')
   if (saved && typeof saved === 'object') {
     for (const a of ACTIONS) if (Array.isArray(saved[a])) keys[a] = [saved[a][0] || '', saved[a][1] || '']
   }
@@ -162,7 +161,6 @@ function makePlayInput() {
     guard: { keys: k('guard'), pad: 'LB', touch: true },
     left: { keys: k('left'), pad: 'Left' },
     right: { keys: k('right'), pad: 'Right' },
-    down: { keys: k('down'), pad: 'Down' },
     pause: { keys: k('pause'), pad: 'Start' },
   })
 }
@@ -211,7 +209,7 @@ function readPlay() {
   if (x === 0 && Math.abs(st.x) > 0.3) x = Math.sign(st.x)
   return {
     x,
-    down: playInput.held('down') || st.y > 0.6,
+    down: false,
     jumpP: playInput.pressed('jump'), jumpH: playInput.held('jump'),
     attackP: playInput.pressed('attack'),
     dashP: playInput.pressed('dash'),
@@ -346,7 +344,7 @@ window.addEventListener('keydown', (e) => {
 }, true)
 let kcSwallow = 0
 function saveKeys() {
-  palcade.gameservice.save.set('keys', keys).catch((e) => console.warn('save failed', e))
+  palcade.gameservice.save.set('keys_v2', keys).catch((e) => console.warn('save failed', e))
 }
 
 // ---------- practice boss-picker dock ----------
@@ -357,7 +355,7 @@ window.addEventListener('keydown', (e) => {
   if (screen !== 'play' || !game || game.mode !== 'practice') return
   if (e.code === 'Digit1' || e.code === 'Numpad1') { e.preventDefault(); challenge('boss1') }
   else if (e.code === 'Digit2' || e.code === 'Numpad2') { e.preventDefault(); challenge('boss2') }
-  else if (e.code === 'ArrowUp' || e.code === 'Enter') {
+  else if (e.code === 'Enter') {
     const pt = game.activePortal()
     if (pt) { e.preventDefault(); challenge(pt.id) }
   }
