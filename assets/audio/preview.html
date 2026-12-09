@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>MEGALOVANIA Audio Preview</title>
+<style>
+  :root { --bg:#0c0a12; --card:#171322; --accent:#d8b46a; --shigure:#5cc8ff; --vermilla:#e0527f; --text:#f2eef7; --muted:#9a92a8; }
+  body { margin:0; padding:28px; background:var(--bg); color:var(--text); font-family:"Segoe UI","Yu Gothic UI",sans-serif; }
+  h1 { margin:0 0 6px; color:var(--accent); letter-spacing:0.06em; }
+  .sub { color:var(--muted); margin:0 0 24px; font-size:14px; }
+  h2 { margin:28px 0 12px; font-size:17px; border-left:4px solid var(--accent); padding-left:10px; }
+  h2.shigure { border-color:var(--shigure); color:var(--shigure); }
+  h2.vermilla { border-color:var(--vermilla); color:var(--vermilla); }
+  .bgm-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; }
+  .bgm-card { background:var(--card); border:1px solid #2c2440; border-radius:10px; padding:14px; }
+  .bgm-card h3 { margin:0 0 6px; font-size:15px; }
+  .bgm-card p { margin:0 0 10px; font-size:12px; color:var(--muted); }
+  audio { width:100%; height:36px; }
+  .sfx-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:10px; }
+  button.sfx { background:var(--card); color:var(--text); border:1px solid #2d2642; border-radius:8px; padding:11px 12px; text-align:left; cursor:pointer; transition:all .12s; }
+  button.sfx:hover { border-color:var(--accent); transform:translateY(-1px); background:#211b31; }
+  button.sfx:active, button.sfx.playing { background:#312548; border-color:#fff; }
+  button.sfx .name { display:block; font-weight:700; font-size:14px; }
+  button.sfx .desc { display:block; font-size:11px; color:var(--muted); margin-top:3px; }
+</style>
+</head>
+<body>
+  <h1>MEGALOVANIA — Audio Studio Preview</h1>
+  <p class="sub">クリックで効果音を試聴できます（多重再生対応）。BGMはループ再生に対応しています。</p>
+
+  <h2>BGM（ループ対応）</h2>
+  <div class="bgm-grid">
+    <div class="bgm-card">
+      <h3>Title BGM — Gothic Cathedral</h3>
+      <p>bgm/bgm_title.mp3（荘厳なハープ・パイプオルガン・ストリングス）</p>
+      <audio controls loop src="bgm/bgm_title.mp3"></audio>
+    </div>
+    <div class="bgm-card">
+      <h3>Boss 1: Shigure — 雷鳴剣戟</h3>
+      <p>bgm/bgm_boss1_shigure.mp3（和太鼓・琴・尺八・ロックベース）</p>
+      <audio controls loop src="bgm/bgm_boss1_shigure.mp3"></audio>
+    </div>
+    <div class="bgm-card">
+      <h3>Boss 2: Vermilla — 荘厳大聖堂オーケストラ</h3>
+      <p>bgm/bgm_boss2_vermilla.mp3（パイプオルガン・ブラス・弦・チェンバロ・鐘）</p>
+      <audio controls loop src="bgm/bgm_boss2_vermilla.mp3"></audio>
+    </div>
+  </div>
+
+  <h2 class="shigure">Shigure SFX（刀のきらめき・火花・轟雷）</h2>
+  <div class="sfx-grid" id="shigure"></div>
+
+  <h2 class="vermilla">Vermilla SFX（荘厳なオーケストラ・威厳・鏡・大鐘）</h2>
+  <div class="sfx-grid" id="vermilla"></div>
+
+  <h2>Combat &amp; UI SFX</h2>
+  <div class="sfx-grid" id="combat"></div>
+
+<script>
+const GROUPS = {
+  shigure: [
+    ['sheath', '納刀・抜刀（刀のきらめき）'],
+    ['warn', '閃光警告（鋭い金属閃光）'],
+    ['iai', '居合斬り（斬撃＋火花＋衝撃）'],
+    ['zap', '轟雷（落雷＋電撃火花＋雷鳴）'],
+    ['vanish', '縮地・瞬歩（風切り＋静電気）'],
+  ],
+  vermilla: [
+    ['whipWind', '鞭の予備動作（低弦うねり）'],
+    ['whip', '鞭の炸裂（クラック＋ブラス）'],
+    ['glass', '鏡破砕（クリスタル飛散）'],
+    ['mirror', '鏡召喚（ハープ＋オルガン）'],
+    ['magic', '魔力詠唱（荘厳ストリングス）'],
+    ['shoot', '魔弾発射（スピッカート＋輝）'],
+    ['pillar', '裁きの光柱（オルガン＋ブラス）'],
+    ['swordSpawn', '聖剣召喚（閃光＋ハープ）'],
+    ['swordFall', '聖剣落下（急降下する刃の雨）'],
+    ['swordLand', '聖剣着弾（鋼＋石床衝撃）'],
+    ['charge', '大技チャージ（オケ強奏）'],
+    ['shatter', '大鏡粉砕（オケヒット＋破砕）'],
+    ['bell', 'エクリプス・ベル（大聖堂大鐘）'],
+  ],
+  combat: [
+    ['slash', '斬撃'],
+    ['hit', '通常ヒット'],
+    ['bigHit', '強撃・フィニッシュ'],
+    ['parry', 'ジャストパリィ（鋼＋火花）'],
+    ['guard', 'ガード'],
+    ['jump', 'ジャンプ'],
+    ['djump', '二段ジャンプ'],
+    ['land', '着地'],
+    ['dash', 'ダッシュ'],
+    ['hurt', '被弾'],
+    ['bossDown', 'ボス撃破（壮大終止）'],
+    ['win', '戦闘勝利ファンファーレ（オーケストラ）'],
+    ['lose', '敗北ジングル（ゴシック鎮魂）'],
+    ['select', 'UI カーソル'],
+    ['confirm', 'UI 決定'],
+    ['back', 'UI 戻る'],
+  ]
+};
+
+for (const [id, list] of Object.entries(GROUPS)) {
+  const el = document.getElementById(id);
+  for (const [name, desc] of list) {
+    const btn = document.createElement('button');
+    btn.className = 'sfx';
+    btn.innerHTML = `<span class="name">${name}</span><span class="desc">${desc}</span>`;
+    btn.onclick = () => {
+      const a = new Audio(`sfx/${name}.wav`);
+      a.play();
+      btn.classList.add('playing');
+      setTimeout(() => btn.classList.remove('playing'), 220);
+    };
+    el.appendChild(btn);
+  }
+}
+</script>
+</body>
+</html>

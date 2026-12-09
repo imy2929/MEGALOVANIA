@@ -469,7 +469,7 @@ const env = {
 
 function enterPractice() {
   sound.resume()
-  sound.music.gain.setTargetAtTime(0.42, sound.ctx.currentTime, 0.05)
+  sound.music.gain.setTargetAtTime(0.72, sound.ctx.currentTime, 0.05)
   if (!game) game = new Game(env)
   makePlayInput()
   game.startPractice()
@@ -528,21 +528,21 @@ function pause() {
   showScreen('pause')
   updatePracticeBar()
   sound.play('select')
-  sound.music.gain.setTargetAtTime(0.12, sound.ctx.currentTime, 0.05)
+  sound.music.gain.setTargetAtTime(0.20, sound.ctx.currentTime, 0.05)
 }
 function resume() {
   sound.play('confirm')
-  sound.music.gain.setTargetAtTime(0.42, sound.ctx.currentTime, 0.05)
+  sound.music.gain.setTargetAtTime(0.72, sound.ctx.currentTime, 0.05)
   showScreen('play')
   updatePracticeBar()
 }
 async function returnToPractice() {
-  sound.music.gain.setTargetAtTime(0.42, sound.ctx.currentTime, 0.05)
+  sound.music.gain.setTargetAtTime(0.72, sound.ctx.currentTime, 0.05)
   await palcade.gameservice.finish().catch((e) => console.warn(e))
   enterPractice()
 }
 async function abandonToTitle() {
-  sound.music.gain.setTargetAtTime(0.42, sound.ctx.currentTime, 0.05)
+  sound.music.gain.setTargetAtTime(0.72, sound.ctx.currentTime, 0.05)
   await palcade.gameservice.finish().catch((e) => console.warn(e))
   toTitle()
 }

@@ -1081,7 +1081,7 @@ class Shigure extends Boss {
       const L = lineThrough(px, py, ang)
       lines.push(L)
       const lineCol = firstHit ? '#7fe8ff' : '#ffd0e0'
-      g.addHazard({ shape: 'line', ...L, w: 18, warn: first + i * 0.11, dur: 0.09, dmg: 11, sound: 'zap', melee: true, rush: true, unparryable: !firstHit, owner: this,
+      g.addHazard({ shape: 'line', ...L, w: 18, warn: first + i * 0.11, dur: 0.09, dmg: 11, sound: (i === 0 || i === 5) ? 'thousand' : null, melee: true, rush: true, unparryable: !firstHit, owner: this,
         getStunPos: () => ({ x: clamp(this.player.x + this.player.dir * 95, LEFT + 60, RIGHT - 60), y: GROUND }),
         draw: drawSlashLine(lineCol),
         onActive: () => {
@@ -1766,7 +1766,6 @@ class Vermilla extends Boss {
       const ox = this.x + Math.cos(a) * 110, oy = this.y - 110 + Math.sin(a) * 90
       const h = g.addHazard({ shape: 'circle', x: ox, y: oy, r: 12, warn: 0, dur: 99, dmg: 12, parry: 'reflect', vx: 0, vy: 0, proj: true, held: true, draw: drawOrb })
       list.push(h)
-      g.sound.play('magic')
       yield 0.08
     }
     yield 0.4
@@ -1777,7 +1776,6 @@ class Vermilla extends Boss {
       h.vx = Math.cos(a) * 430; h.vy = Math.sin(a) * 430
       h.held = false
       h.home = 0.55
-      g.sound.play('shoot')
       yield this.P(0.2, 0.14)
     }
     this.setAnim('idle')
@@ -2011,7 +2009,6 @@ class Vermilla extends Boss {
         const a = off + (i / N) * TAU
         g.addHazard({ shape: 'circle', x: this.x, y: this.y - 70, r: 10, warn: 0, dur: 8, dmg: 10, parry: 'destroy', vx: Math.cos(a) * 230, vy: Math.sin(a) * 230, proj: true, curve, rot: a, draw: drawRoseBullet })
       }
-      g.sound.play('magic')
       g.ring(this.x, this.y - 70, 10, 120, '#ff2a55', 0.4)
       yield 0.55
     }
@@ -2126,7 +2123,7 @@ class Vermilla extends Boss {
       yield lockDur
       ring.state = 'fired'
       ring.flash = 1.0
-      g.sound.play('swordSpawn')
+      g.sound.play('swordFall')
       if (r < 2) {
         yield waveGap
       } else {
@@ -3374,7 +3371,7 @@ export class Game {
             h.swordState = 'landed'
             h.fallVy = 0
             h.landT = 0
-            if (Math.random() < 0.45) g.sound.play('swordLand')
+            if (Math.random() < 0.65) g.sound.play('swordLand')
             if (Math.random() < 0.4) g.vfx.spawnGroundScorch(h.sx, 36, { primary: '#ff4d7a', secondary: '#8a0e32', ember: '#ffd166', dur: 0.72 })
             if (Math.random() < 0.38) g.star(h.sx, GROUND - 4, '#ffd0dc')
             for (let i = 0; i < 3; i++) g.spark(h.sx, GROUND, rand(-240, 240), rand(-340, -60), i % 2 ? '#ffd166' : '#ff4d7a', 0.3)
