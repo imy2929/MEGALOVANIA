@@ -39,6 +39,7 @@ export const ASSETS = {
   ready: false,
   bg: { title: null, shrine: null, cathedral: null },
   portrait: { shigure: null, vermilla: null },
+  props: { eclipseBell: null },
   sprites: { noctia: {}, shigure: {}, vermilla: {} },
   meta: null,
 }
@@ -72,6 +73,7 @@ export async function loadAssets() {
     loadImage('./assets/bg_cathedral.jpg').then((im) => { ASSETS.bg.cathedral = im }),
     loadImage('./assets/portrait_shigure.jpg').then((im) => { ASSETS.portrait.shigure = im }),
     loadImage('./assets/portrait_vermilla.jpg').then((im) => { ASSETS.portrait.vermilla = im }),
+    loadImage('./assets/eclipse_bell.png').then((im) => { ASSETS.props.eclipseBell = im }),
   ]
 
   for (const charId of ['noctia', 'shigure', 'vermilla']) {
@@ -242,20 +244,31 @@ export function drawSpiderLily(ctx, x, y, r, rot = 0, alpha = 1) {
   ctx.restore()
 }
 
-// Ornate Gothic Standing Mirror (Image 2: Panel 4 "Mirror Step")
-export function drawMirror(ctx, x, y, w, h, glow, t, crack = 0) {
+// Ornate Gothic Standing Mirror (Image 2: Panel 4 "Mirror Step" & Luminous Blackout Ultimate)
+export function drawMirror(ctx, x, y, w, h, glow, t, crack = 0, luminous = 0) {
   ctx.save()
   ctx.translate(x, y)
   const fw = w / 2, fh = h / 2
 
-  // Ethereal silver-crimson aura behind mirror
+  // Ethereal silver-crimson aura behind mirror (focused & luminous in pitch-black darkness!)
   ctx.save()
   ctx.globalCompositeOperation = 'lighter'
-  const aura = ctx.createRadialGradient(0, 0, fw * 0.4, 0, 0, fh * 1.45)
-  aura.addColorStop(0, glow > 0 ? `rgba(255,42,95,${0.4 + glow * 0.5})` : 'rgba(150,130,255,0.22)')
+  const haloScale = 1.35 + luminous * 0.52
+  const aura = ctx.createRadialGradient(0, 0, fw * 0.35, 0, 0, fh * haloScale)
+  if (luminous > 0.05) {
+    aura.addColorStop(0, glow > 0.05
+      ? `rgba(255,95,145,${Math.min(0.88, 0.42 + glow * 0.42)})`
+      : `rgba(225,220,255,${Math.min(0.68, 0.28 + luminous * 0.24)})`)
+    aura.addColorStop(0.45, glow > 0.05
+      ? `rgba(255,35,90,${0.22 + glow * 0.28})`
+      : `rgba(175,145,255,${0.16 * luminous})`)
+    aura.addColorStop(0.78, `rgba(214,35,74,${0.06 * luminous + glow * 0.1})`)
+  } else {
+    aura.addColorStop(0, glow > 0 ? `rgba(255,42,95,${0.4 + glow * 0.5})` : 'rgba(150,130,255,0.22)')
+  }
   aura.addColorStop(1, 'rgba(0,0,0,0)')
   ctx.fillStyle = aura
-  ctx.fillRect(-fw * 2.2, -fh * 1.6, w * 2.2, h * 1.8)
+  ctx.beginPath(); ctx.arc(0, 0, fh * haloScale, 0, TAU); ctx.fill()
   ctx.restore()
 
   // Pointed gothic arch path helper
@@ -351,9 +364,18 @@ export function drawMirror(ctx, x, y, w, h, glow, t, crack = 0) {
 
   // Inner metallic rim highlight
   archPath(fw, fh, 16)
-  ctx.strokeStyle = glow > 0 ? '#ffd0e0' : 'rgba(230,220,255,0.75)'
-  ctx.lineWidth = 1.5
+  ctx.strokeStyle = glow > 0 ? '#ffd0e0' : luminous > 0.2 ? '#ffffff' : 'rgba(230,220,255,0.75)'
+  ctx.lineWidth = luminous > 0.2 ? 2.2 : 1.5
   ctx.stroke()
+  if (luminous > 0.2) {
+    ctx.save()
+    ctx.globalCompositeOperation = 'lighter'
+    archPath(fw + 10, fh + 10, 26)
+    ctx.strokeStyle = glow > 0.1 ? `rgba(255,110,160,${0.6 + glow * 0.4})` : `rgba(235,225,255,${0.45 * luminous})`
+    ctx.lineWidth = 3.5 + glow * 3
+    ctx.stroke()
+    ctx.restore()
+  }
 
   // Glass fracture lines
   if (crack > 0) {
@@ -491,66 +513,445 @@ export function drawClockFace(ctx, x, y, r, rot = 0, alpha = 1, color = '#ffd27d
   ctx.restore()
 }
 
-// Giant Ornate Gothic Eclipse Bell (Image 2: Panel 3 "Eclipse Bell" & Right-Middle Bell)
-export function drawEclipseBell(ctx, x, y, scale, tollPhase, alpha = 1) {
+// Giant Ornate Gothic Eclipse Bell — uses the high-detail golden bell asset suspended by cathedral chains
+// with swinging crown pivot, eclipse corona, crimson interior glow, and resonant sonic shock cones!
+export function drawEclipseBell(ctx, x, y, scale, tollPhaseOrOpts = 0, alphaArg = 1) {
+  const opts = typeof tollPhaseOrOpts === 'object' && tollPhaseOrOpts !== null
+    ? tollPhaseOrOpts
+    : { swingAng: Math.sin(tollPhaseOrOpts * 18) * 0.14, tollFlash: 0, charge: 0, vib: 0, t: 0, alpha: alphaArg }
+  const alpha = opts.alpha ?? alphaArg ?? 1
+  const swingAng = opts.swingAng ?? 0
+  const tollFlash = opts.tollFlash ?? 0
+  const charge = opts.charge ?? 0
+  const vib = opts.vib ?? 0
+  const t = opts.t ?? 0
+  const intensity = opts.intensity ?? 1
+
+  const bellImg = ASSETS.props && ASSETS.props.eclipseBell
+  // Rendered bell dimensions in local (unscaled) units; crown pivot is at top hanging ring (y = -pivotY)
+  const bellH = 268
+  const bellW = bellImg ? bellH * (bellImg.width / bellImg.height) : 224
+  // Measured geometry of assets/eclipse_bell.png (655x784):
+  // crown center x = 0.490, crown ring hole y = 0.056, mouth center y = 0.82
+  const crownFracX = 0.49
+  const crownFracY = 0.056
+  const pivotOffsetY = bellH * 0.44 // pivot sits above visual center (0, 0)
+
   ctx.save()
   ctx.translate(x, y)
   ctx.scale(scale, scale)
   ctx.globalAlpha = alpha
 
-  // Blood-eclipse halo behind bell
+  // 1. Cataclysmic Blood-Eclipse Halo & Coronal Flare behind the bell
   ctx.save()
   ctx.globalCompositeOperation = 'lighter'
-  const eg = ctx.createRadialGradient(0, -10, 24, 0, -10, 95)
-  eg.addColorStop(0, 'rgba(255,35,85,0.65)')
-  eg.addColorStop(0.5, 'rgba(255,180,80,0.3)')
+  const haloR = 175 + tollFlash * 55 + charge * 26
+  const eg = ctx.createRadialGradient(0, -6, 36, 0, -6, haloR)
+  eg.addColorStop(0, `rgba(255,40,85,${(0.45 + tollFlash * 0.42 + charge * 0.25) * intensity})`)
+  eg.addColorStop(0.42, `rgba(255,190,75,${0.26 + tollFlash * 0.36 + charge * 0.16})`)
+  eg.addColorStop(0.74, `rgba(160,18,52,${0.14 + tollFlash * 0.18})`)
   eg.addColorStop(1, 'rgba(0,0,0,0)')
   ctx.fillStyle = eg
-  ctx.beginPath(); ctx.arc(0, -10, 95, 0, TAU); ctx.fill()
+  ctx.beginPath(); ctx.arc(0, -6, haloR, 0, TAU); ctx.fill()
+
+  // Rotating gothic golden filigree rays peeking from behind the eclipse disc
+  const rayCount = 12
+  ctx.save()
+  ctx.translate(0, -8)
+  ctx.rotate(t * 0.32)
+  for (let i = 0; i < rayCount; i++) {
+    const a = (i / rayCount) * TAU
+    const rLen = (i % 2 === 0 ? 150 : 118) + tollFlash * 42 + Math.sin(t * 6 + i) * 7
+    ctx.save()
+    ctx.rotate(a)
+    const rg = ctx.createLinearGradient(0, 0, rLen, 0)
+    rg.addColorStop(0, 'rgba(255,215,115,0.45)')
+    rg.addColorStop(0.55, 'rgba(255,55,95,0.22)')
+    rg.addColorStop(1, 'rgba(255,55,95,0)')
+    ctx.fillStyle = rg
+    ctx.beginPath()
+    ctx.moveTo(48, -5)
+    ctx.lineTo(rLen, 0)
+    ctx.lineTo(48, 5)
+    ctx.closePath()
+    ctx.fill()
+    ctx.restore()
+  }
+  ctx.restore()
   ctx.restore()
 
-  // Dark eclipse disc
-  ctx.fillStyle = '#09030e'
-  ctx.beginPath(); ctx.arc(0, -12, 46, 0, TAU); ctx.fill()
-  ctx.strokeStyle = '#ff4a70'
-  ctx.lineWidth = 2.5
-  ctx.stroke()
+  // 2. Translucent Eclipse Ring framed by a burning crimson-gold solar corona (lets the kaleidoscope shine through!)
+  ctx.save()
+  const discGrad = ctx.createRadialGradient(0, -8, 12, 0, -8, 86)
+  discGrad.addColorStop(0, 'rgba(8,2,16,0.18)')
+  discGrad.addColorStop(0.68, 'rgba(8,2,16,0.44)')
+  discGrad.addColorStop(1, 'rgba(8,2,16,0.72)')
+  ctx.fillStyle = discGrad
+  ctx.beginPath(); ctx.arc(0, -8, 86, 0, TAU); ctx.fill()
+  ctx.globalCompositeOperation = 'lighter'
+  ctx.strokeStyle = tollFlash > 0.15 ? '#ffe08a' : '#ff3a66'
+  ctx.lineWidth = 3.2 + tollFlash * 3.5 + charge * 2
+  ctx.beginPath(); ctx.arc(0, -8, 86, 0, TAU); ctx.stroke()
+  ctx.strokeStyle = 'rgba(255,215,120,0.68)'
+  ctx.lineWidth = 1.6
+  ctx.beginPath(); ctx.arc(0, -8, 94 + tollFlash * 8, 0, TAU); ctx.stroke()
+  ctx.restore()
 
-  // Bell body swinging slightly on toll
-  ctx.rotate(Math.sin(tollPhase * 18) * 0.12)
-  const bg = ctx.createLinearGradient(-46, -50, 46, 50)
-  bg.addColorStop(0, '#140c18')
-  bg.addColorStop(0.32, '#4a3846')
-  bg.addColorStop(0.55, '#1d1222')
-  bg.addColorStop(0.8, '#8a6840')
-  bg.addColorStop(1, '#0e0712')
-  ctx.fillStyle = bg
-  ctx.strokeStyle = '#e8c46a'
-  ctx.lineWidth = 2
+  // 3. Heavy Cathedral Iron & Gold Suspension Chain descending from the dark vault overhead
+  const chainTopY = -440
+  const chainEndY = -pivotOffsetY + 2
+  const chainLinks = 18
+  ctx.save()
+  // Soft golden aura along the chain
+  ctx.globalCompositeOperation = 'lighter'
+  const chainGlow = ctx.createLinearGradient(0, chainTopY, 0, chainEndY)
+  chainGlow.addColorStop(0, 'rgba(255,195,95,0)')
+  chainGlow.addColorStop(0.5, `rgba(255,195,95,${0.18 + charge * 0.22 + tollFlash * 0.3})`)
+  chainGlow.addColorStop(1, `rgba(255,220,130,${0.42 + tollFlash * 0.4})`)
+  ctx.strokeStyle = chainGlow
+  ctx.lineWidth = 18
+  ctx.beginPath(); ctx.moveTo(0, chainTopY); ctx.lineTo(0, chainEndY); ctx.stroke()
+  ctx.globalCompositeOperation = 'source-over'
+
+  // Individual alternating sculpted metallic chain links
+  const stepY = (chainEndY - chainTopY) / chainLinks
+  for (let i = 0; i < chainLinks; i++) {
+    const ly = chainTopY + (i + 0.5) * stepY
+    const swayX = Math.sin((i / chainLinks) * Math.PI) * swingAng * 12
+    const wide = i % 2 === 0
+    ctx.save()
+    ctx.translate(swayX, ly)
+    if (wide) {
+      ctx.strokeStyle = '#2d1c10'
+      ctx.lineWidth = 6.5
+      ctx.beginPath(); ctx.ellipse(0, 0, 8.5, stepY * 0.62, 0, 0, TAU); ctx.stroke()
+      ctx.strokeStyle = '#e5b85c'
+      ctx.lineWidth = 3.2
+      ctx.beginPath(); ctx.ellipse(0, 0, 8.5, stepY * 0.62, 0, 0, TAU); ctx.stroke()
+      ctx.strokeStyle = '#fff3c4'
+      ctx.lineWidth = 1.1
+      ctx.beginPath(); ctx.ellipse(-1.5, -1, 7.2, stepY * 0.52, 0, -Math.PI * 0.7, Math.PI * 0.2); ctx.stroke()
+    } else {
+      ctx.fillStyle = '#382414'
+      ctx.fillRect(-3.6, -stepY * 0.58, 7.2, stepY * 1.16)
+      ctx.fillStyle = '#f0c86e'
+      ctx.fillRect(-2.0, -stepY * 0.55, 4.0, stepY * 1.1)
+      ctx.fillStyle = '#fff7d6'
+      ctx.fillRect(-1.4, -stepY * 0.5, 1.3, stepY * 1.0)
+    }
+    ctx.restore()
+  }
+  ctx.restore()
+
+  // 4. Swinging Golden Cathedral Bell anchored precisely at its upper crown ring!
+  const vibX = vib > 0.01 ? Math.sin(t * 95) * vib * 4.5 : 0
+  const vibY = vib > 0.01 ? Math.cos(t * 112) * vib * 2.0 : 0
+  ctx.save()
+  ctx.translate(vibX, -pivotOffsetY + vibY)
+  ctx.rotate(swingAng)
+
+  const imgX = -bellW * crownFracX
+  const imgY = -bellH * crownFracY
+  const mouthY = imgY + bellH * 0.84
+  const mouthRX = bellW * 0.44
+
+  // Crimson-gold eclipse light pouring downward out of the bell's hollow mouth
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  const coneLen = 190 + tollFlash * 150 + charge * 75
+  const coneSpread = mouthRX * (1.2 + tollFlash * 0.9 + charge * 0.35)
+  const coneGrad = ctx.createLinearGradient(0, mouthY - 12, 0, mouthY + coneLen)
+  coneGrad.addColorStop(0, `rgba(255,215,115,${0.32 + tollFlash * 0.55 + charge * 0.35})`)
+  coneGrad.addColorStop(0.32, `rgba(255,45,95,${0.2 + tollFlash * 0.38 + charge * 0.2})`)
+  coneGrad.addColorStop(1, 'rgba(255,30,75,0)')
+  ctx.fillStyle = coneGrad
   ctx.beginPath()
-  ctx.moveTo(-16, -46)
-  ctx.bezierCurveTo(-30, -34, -36, 12, -52, 42)
-  ctx.quadraticCurveTo(0, 54, 52, 42)
-  ctx.bezierCurveTo(36, 12, 30, -34, 16, -46)
+  ctx.moveTo(-mouthRX * 0.82, mouthY - 10)
+  ctx.lineTo(mouthRX * 0.82, mouthY - 10)
+  ctx.lineTo(coneSpread, mouthY + coneLen)
+  ctx.lineTo(-coneSpread, mouthY + coneLen)
+  ctx.closePath()
+  ctx.fill()
+  ctx.restore()
+
+  if (bellImg) {
+    // Subtle dark drop shadow behind bell to ground it in the bright eclipse halo
+    ctx.save()
+    ctx.globalAlpha = alpha * 0.45
+    const darkSil = getTintedSprite('prop', 'eclipseBell', bellImg, '#09030e')
+    ctx.drawImage(darkSil, imgX - 4, imgY + 6, bellW + 8, bellH + 8)
+    ctx.restore()
+
+    // Rim-light silhouette aura behind the golden bell when charging or tolling
+    if (charge > 0.04 || tollFlash > 0.04) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      const auraCol = tollFlash > 0.25 ? '#ffe48c' : '#ff3c6a'
+      const auraSil = getTintedSprite('prop', 'eclipseBell', bellImg, auraCol)
+      ctx.globalAlpha = Math.min(0.75, charge * 0.48 + tollFlash * 0.72)
+      const pad = 1.045 + tollFlash * 0.045
+      ctx.drawImage(
+        auraSil,
+        imgX - bellW * (pad - 1) * 0.5,
+        imgY - bellH * (pad - 1) * 0.5,
+        bellW * pad,
+        bellH * pad
+      )
+      ctx.restore()
+    }
+
+    // Crisp, rich golden cathedral bell artwork!
+    ctx.drawImage(bellImg, imgX, imgY, bellW, bellH)
+
+    // Metallic specular flash & crimson eclipse sheen right over the ornate reliefs on toll
+    if (tollFlash > 0.02 || charge > 0.05) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      if (charge > 0.05) {
+        const cSil = getTintedSprite('prop', 'eclipseBell', bellImg, '#ff4068')
+        ctx.globalAlpha = charge * 0.22
+        ctx.drawImage(cSil, imgX, imgY, bellW, bellH)
+      }
+      if (tollFlash > 0.02) {
+        const gSil = getTintedSprite('prop', 'eclipseBell', bellImg, '#fff0b8')
+        ctx.globalAlpha = tollFlash * 0.52
+        ctx.drawImage(gSil, imgX, imgY, bellW, bellH)
+      }
+      ctx.restore()
+    }
+  } else {
+    // Fallback if image is still loading
+    ctx.fillStyle = '#c89b3c'
+    ctx.beginPath()
+    ctx.moveTo(-24, 12)
+    ctx.bezierCurveTo(-56, 40, -76, 150, -102, 224)
+    ctx.quadraticCurveTo(0, 250, 102, 224)
+    ctx.bezierCurveTo(76, 150, 56, 40, 24, 12)
+    ctx.closePath()
+    ctx.fill()
+  }
+
+  // Luminous golden-crimson resonance glint inside the mouth & clapper strike flash
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  const mouthPulse = 0.45 + charge * 0.45 + tollFlash * 0.75 + Math.sin(t * 14) * 0.08
+  const mg = ctx.createRadialGradient(0, mouthY - 6, 4, 0, mouthY - 6, mouthRX * 1.1)
+  mg.addColorStop(0, `rgba(255,248,210,${Math.min(1, 0.35 + tollFlash * 0.7 + charge * 0.4)})`)
+  mg.addColorStop(0.4, `rgba(255,195,80,${Math.min(0.9, 0.25 + tollFlash * 0.55 + charge * 0.3)})`)
+  mg.addColorStop(0.75, `rgba(255,35,85,${Math.min(0.8, 0.22 * mouthPulse)})`)
+  mg.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = mg
+  ctx.beginPath(); ctx.ellipse(0, mouthY - 4, mouthRX * 1.05, mouthRX * 0.38, 0, 0, TAU); ctx.fill()
+
+  // Crisp bright rim shock ring right at the lip of the bell when struck
+  if (tollFlash > 0.05) {
+    ctx.strokeStyle = '#fff5cc'
+    ctx.lineWidth = 2.5 + tollFlash * 4.5
+    ctx.globalAlpha = tollFlash * 0.9
+    ctx.beginPath()
+    ctx.ellipse(0, mouthY + 2, mouthRX * (0.96 + (1 - tollFlash) * 0.35), mouthRX * (0.28 + (1 - tollFlash) * 0.14), 0, 0, TAU)
+    ctx.stroke()
+  }
+  ctx.restore()
+
+  ctx.restore()
+  ctx.restore()
+}
+
+// Radiant Gothic Stained-Glass Kaleidoscope blooming behind the Eclipse Bell in the dark cathedral
+export function drawKaleidoscope(ctx, x, y, r, t = 0, opts = {}) {
+  const alpha = opts.alpha ?? 1
+  if (alpha <= 0.005) return
+  const flash = opts.flash ?? 0
+  const charge = opts.charge ?? 0
+  const spin = opts.spin ?? 0.24
+  const sym = 12
+  const seg = TAU / sym
+  const jewelCols = [
+    ['rgba(255,212,110,', 'rgba(214,35,74,'],
+    ['rgba(196,120,255,', 'rgba(92,38,205,'],
+    ['rgba(126,228,255,', 'rgba(54,96,232,'],
+    ['rgba(255,134,186,', 'rgba(182,24,78,'],
+  ]
+
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.globalAlpha = alpha
+
+  // 1. Restrained cathedral bloom & volumetric stained-glass shafts spilling softly into the dark hall
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  const outerBloom = ctx.createRadialGradient(0, 0, r * 0.35, 0, 0, r * (1.58 + flash * 0.22))
+  outerBloom.addColorStop(0, `rgba(255,215,135,${Math.min(0.45, 0.16 + flash * 0.18 + charge * 0.08)})`)
+  outerBloom.addColorStop(0.42, `rgba(218,68,142,${Math.min(0.42, 0.18 + flash * 0.16 + charge * 0.08)})`)
+  outerBloom.addColorStop(0.72, `rgba(124,62,235,${Math.min(0.32, 0.14 + flash * 0.12)})`)
+  outerBloom.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = outerBloom
+  ctx.beginPath(); ctx.arc(0, 0, r * (1.58 + flash * 0.22), 0, TAU); ctx.fill()
+
+  // Subtle volumetric light shafts piercing outward from the rose window into the darkness
+  ctx.save()
+  ctx.rotate(t * spin * 0.35)
+  for (let i = 0; i < sym; i++) {
+    const a = i * seg
+    const rayR = r * (1.36 + (i % 2 ? 0.2 : 0.05) + flash * 0.22 + Math.sin(t * 2.2 + i) * 0.04)
+    const [c1, c2] = jewelCols[i % jewelCols.length]
+    ctx.save()
+    ctx.rotate(a)
+    const rg = ctx.createLinearGradient(r * 0.65, 0, rayR, 0)
+    rg.addColorStop(0, `${c1}${(0.16 + flash * 0.14).toFixed(3)})`)
+    rg.addColorStop(0.5, `${c2}${(0.1 + flash * 0.09).toFixed(3)})`)
+    rg.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.fillStyle = rg
+    ctx.beginPath()
+    ctx.moveTo(r * 0.62, -r * 0.08)
+    ctx.lineTo(rayR, -r * 0.16)
+    ctx.lineTo(rayR, r * 0.16)
+    ctx.lineTo(r * 0.62, r * 0.08)
+    ctx.closePath()
+    ctx.fill()
+    ctx.restore()
+  }
+  ctx.restore()
+  ctx.restore()
+
+  // 2. Deep stained-glass jewel backing disc (rich gothic glass contrast so kaleidoscope facets stay vivid, never white-washed!)
+  ctx.save()
+  const backGrad = ctx.createRadialGradient(0, 0, r * 0.05, 0, 0, r)
+  backGrad.addColorStop(0, 'rgba(38,14,56,0.52)')
+  backGrad.addColorStop(0.55, 'rgba(22,8,40,0.46)')
+  backGrad.addColorStop(1, 'rgba(10,4,22,0.22)')
+  ctx.fillStyle = backGrad
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill()
+
+  // Outer 12-fold stained-glass rosette petals (clockwise slow kaleidoscope turn, crisp leaded glass)
+  ctx.save()
+  ctx.rotate(t * spin)
+  for (let i = 0; i < sym; i++) {
+    const [c1, c2] = jewelCols[i % jewelCols.length]
+    const shimmer = 0.58 + 0.16 * Math.sin(t * 3.1 + i * 1.3) + flash * 0.22 + charge * 0.1
+    ctx.save()
+    ctx.rotate(i * seg)
+    const pg = ctx.createLinearGradient(r * 0.24, 0, r * 0.96, 0)
+    pg.addColorStop(0, `${c1}${(shimmer * 0.72).toFixed(3)})`)
+    pg.addColorStop(0.52, `${c2}${(shimmer * 0.92).toFixed(3)})`)
+    pg.addColorStop(0.88, `${c1}${(shimmer * 0.88).toFixed(3)})`)
+    pg.addColorStop(1, `rgba(255,232,168,${(shimmer * 0.78).toFixed(3)})`)
+    ctx.fillStyle = pg
+    ctx.beginPath()
+    ctx.moveTo(r * 0.22, 0)
+    ctx.quadraticCurveTo(r * 0.56, -r * 0.21, r * 0.95, 0)
+    ctx.quadraticCurveTo(r * 0.56, r * 0.21, r * 0.22, 0)
+    ctx.closePath()
+    ctx.fill()
+
+    // Dark gothic leaded mullion + luminous gold-rose inner filigree edge
+    ctx.strokeStyle = 'rgba(14,5,24,0.78)'
+    ctx.lineWidth = 3.2
+    ctx.stroke()
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(255,224,148,0.88)' : 'rgba(255,180,218,0.82)'
+    ctx.lineWidth = 1.2
+    ctx.stroke()
+
+    // Inner faceted kaleidoscope diamond jewel inside each petal
+    const pulse = 0.88 + 0.12 * Math.sin(t * 3.8 + i * 1.1)
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,234,166,0.76)' : `${c1}0.78)`
+    ctx.beginPath()
+    ctx.moveTo(r * 0.46, 0)
+    ctx.lineTo(r * 0.65, -r * 0.08 * pulse)
+    ctx.lineTo(r * 0.83, 0)
+    ctx.lineTo(r * 0.65, r * 0.08 * pulse)
+    ctx.closePath()
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(255,250,235,0.75)'
+    ctx.lineWidth = 1
+    ctx.stroke()
+    ctx.restore()
+  }
+  ctx.restore()
+
+  // 3. Counter-rotating mid kaleidoscope mirror prisms (shifting stained-glass reflections!)
+  ctx.save()
+  ctx.rotate(-t * spin * 1.65)
+  const midR = r * 0.69
+  for (let i = 0; i < sym; i++) {
+    const [c1, c2] = jewelCols[(i + 2) % jewelCols.length]
+    const shift = Math.sin(t * 2.5 + i * 0.9) * r * 0.04
+    ctx.save()
+    ctx.rotate(i * seg + seg * 0.5)
+    const sg = ctx.createLinearGradient(r * 0.14, 0, midR, 0)
+    sg.addColorStop(0, `${c1}0.62)`)
+    sg.addColorStop(0.55, `${c2}0.78)`)
+    sg.addColorStop(1, `${c1}0.85)`)
+    ctx.fillStyle = sg
+    ctx.beginPath()
+    ctx.moveTo(r * 0.15, 0)
+    ctx.lineTo(midR * 0.6 + shift, -r * 0.115)
+    ctx.lineTo(midR + shift, 0)
+    ctx.lineTo(midR * 0.6 + shift, r * 0.115)
+    ctx.closePath()
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(18,6,30,0.72)'
+    ctx.lineWidth = 2.4
+    ctx.stroke()
+    ctx.strokeStyle = 'rgba(255,238,200,0.82)'
+    ctx.lineWidth = 1
+    ctx.stroke()
+    ctx.restore()
+  }
+  ctx.restore()
+
+  // 4. Intricate Gothic Rose-Window Ring Tracery & Crisp Kaleidoscope Core Mandala
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  ctx.globalAlpha = alpha * (0.76 + flash * 0.24)
+  ctx.strokeStyle = '#ffe4a0'
+  ctx.lineWidth = 2.6 + flash * 1.4
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.stroke()
+  ctx.strokeStyle = 'rgba(255,120,175,0.82)'
+  ctx.lineWidth = 1.8
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.92, 0, TAU); ctx.stroke()
+  ctx.strokeStyle = 'rgba(148,225,255,0.72)'
+  ctx.lineWidth = 1.4
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.64, 0, TAU); ctx.stroke()
+  ctx.strokeStyle = 'rgba(255,216,138,0.68)'
+  ctx.lineWidth = 1.3
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.36, 0, TAU); ctx.stroke()
+
+  // Outer ring of 24 luminous stained-glass medallions along the rim
+  ctx.save()
+  ctx.rotate(t * spin * 0.5)
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * TAU
+    const mx = Math.cos(a) * r * 0.96
+    const my = Math.sin(a) * r * 0.96
+    ctx.fillStyle = i % 3 === 0 ? '#ffe8a0' : i % 3 === 1 ? '#ff6ea0' : '#9eeeff'
+    ctx.beginPath(); ctx.arc(mx, my, i % 2 === 0 ? 4.2 : 2.6, 0, TAU); ctx.fill()
+  }
+  ctx.restore()
+
+  // Crisp hollow-cored 12-point kaleidoscope crystal star (jewel outline without blinding white center)
+  ctx.save()
+  ctx.rotate(t * spin * 2.1)
+  const starR = r * (0.34 + flash * 0.06 + charge * 0.03)
+  ctx.fillStyle = `rgba(255,220,150,${(0.24 + flash * 0.2).toFixed(3)})`
+  ctx.strokeStyle = '#ffeec4'
+  ctx.lineWidth = 1.6
+  ctx.beginPath()
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * TAU
+    const rad = i % 2 === 0 ? starR : starR * 0.44
+    const px = Math.cos(a) * rad, py = Math.sin(a) * rad
+    if (i === 0) ctx.moveTo(px, py)
+    else ctx.lineTo(px, py)
+  }
   ctx.closePath()
   ctx.fill()
   ctx.stroke()
+  ctx.restore()
+  ctx.restore()
 
-  // Gothic gold bands on bell
-  ctx.strokeStyle = 'rgba(232,196,106,0.75)'
-  ctx.lineWidth = 2
-  ctx.beginPath()
-  ctx.moveTo(-28, -14); ctx.quadraticCurveTo(0, -6, 28, -14)
-  ctx.moveTo(-42, 24); ctx.quadraticCurveTo(0, 34, 42, 24)
-  ctx.stroke()
-
-  // Glowing crimson interior rim + clapper
-  ctx.globalCompositeOperation = 'lighter'
-  ctx.fillStyle = 'rgba(255,40,80,0.8)'
-  ctx.beginPath(); ctx.ellipse(0, 44, 46, 10, 0, 0, TAU); ctx.fill()
-  ctx.fillStyle = '#ffd89a'
-  ctx.beginPath(); ctx.arc(Math.sin(tollPhase * 18) * 14, 52, 7, 0, TAU); ctx.fill()
-
+  ctx.restore()
   ctx.restore()
 }
 

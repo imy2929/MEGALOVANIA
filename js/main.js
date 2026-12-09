@@ -106,7 +106,7 @@ const DEFAULT_KEYS = {
   left: ['ArrowLeft', ''],
   right: ['ArrowRight', ''],
   jump: ['ArrowUp', ''],
-  attack: ['KeyS', 'Space'],
+  attack: ['Space', 'KeyS'],
   dash: ['ShiftLeft', 'KeyA'],
   guard: ['ArrowDown', 'KeyD'],
   pause: ['Escape', 'KeyP'],
@@ -128,8 +128,10 @@ function keyName(code) {
   const ja = text.locale === 'ja'
   const map = {
     ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓',
-    Space: ja ? 'スペース' : 'Space', Enter: 'Enter', Escape: 'Esc', Backspace: 'BS', Tab: 'Tab',
-    ShiftLeft: 'L-Shift', ShiftRight: 'R-Shift', ControlLeft: 'L-Ctrl', ControlRight: 'R-Ctrl', AltLeft: 'L-Alt', AltRight: 'R-Alt',
+    Space: 'Space', Enter: 'Enter', Escape: 'Esc', Backspace: 'BS', Tab: 'Tab',
+    ShiftLeft: ja ? '左Shift' : 'L-Shift', ShiftRight: ja ? '右Shift' : 'R-Shift',
+    ControlLeft: ja ? '左Ctrl' : 'L-Ctrl', ControlRight: ja ? '右Ctrl' : 'R-Ctrl',
+    AltLeft: ja ? '左Alt' : 'L-Alt', AltRight: ja ? '右Alt' : 'R-Alt',
     Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Minus: '-', Equal: '=', Backquote: '`', Backslash: '\\',
   }
   if (map[code]) return map[code]
@@ -171,12 +173,29 @@ function disposePlayInput() {
 let lastDevice = 'keyboard'
 window.addEventListener('keydown', () => { lastDevice = 'keyboard' })
 window.addEventListener('pointerdown', (e) => { lastDevice = e.pointerType === 'touch' ? 'touch' : 'keyboard' })
+function actionKeys(a) {
+  const list = [...new Set(keys[a].filter(Boolean).map(keyName))]
+  return list.length ? list.join(' / ') : '―'
+}
+function moveKeys() {
+  const l = keys.left.filter(Boolean).map(keyName)
+  const r = keys.right.filter(Boolean).map(keyName)
+  if (l.length <= 1 && r.length <= 1) return `${l[0] || '―'}${r[0] || '―'}`
+  if (l.length === 2 && r.length === 2) return `${l[0]}${r[0]} / ${l[1]}${r[1]}`
+  return `${l.join('/') || '―'}・${r.join('/') || '―'}`
+}
 function labels() {
-  if (playInput) {
+  if (playInput && lastDevice !== 'keyboard') {
     const L = (a) => playInput.label(a)
-    return { move: lastDevice === 'keyboard' ? `${keyName(keys.left[0])}${keyName(keys.right[0])}` : L('stick'), jump: L('jump'), dash: L('dash'), guard: L('guard'), attack: L('attack') }
+    return { move: L('stick'), jump: L('jump'), dash: L('dash'), guard: L('guard'), attack: L('attack') }
   }
-  return { move: `${keyName(keys.left[0])}${keyName(keys.right[0])}`, jump: keyName(keys.jump[0]), dash: keyName(keys.dash[0]), guard: keyName(keys.guard[0]), attack: keyName(keys.attack[0]) }
+  return {
+    move: moveKeys(),
+    jump: actionKeys('jump'),
+    dash: actionKeys('dash'),
+    guard: actionKeys('guard'),
+    attack: actionKeys('attack'),
+  }
 }
 
 // menu frame state (read every frame)
@@ -204,6 +223,14 @@ function readMenu(dt) {
 }
 function readPlay() {
   if (!playInput) return null
+  const pads = navigator.getGamepads ? navigator.getGamepads() : []
+  for (const gp of pads) {
+    if (!gp) continue
+    if (gp.buttons.some((b) => b.pressed) || gp.axes.some((v) => Math.abs(v) > 0.35)) {
+      lastDevice = 'gamepad'
+      break
+    }
+  }
   const st = playInput.stick('stick')
   let x = (playInput.held('right') ? 1 : 0) - (playInput.held('left') ? 1 : 0)
   if (x === 0 && Math.abs(st.x) > 0.3) x = Math.sign(st.x)
@@ -315,6 +342,7 @@ function renderKeys() {
     })
   }
   $('kcHelp').textContent = kcWaiting ? t('kcWaiting') : t('kcHelp')
+  $('controlsHint').textContent = t('controlsHint', labels())
 }
 function beginCapture(action, slot) {
   kcWaiting = { action, slot }

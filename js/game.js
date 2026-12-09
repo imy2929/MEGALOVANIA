@@ -1,6 +1,6 @@
 import {
   W, H, GROUND, SPECS, ASSETS, basePose, drawCharacter, drawMirror, drawSword,
-  drawSpiderLily, drawClockFace, drawEclipseBell, drawPrismWing,
+  drawClockFace, drawEclipseBell, drawKaleidoscope, drawPrismWing,
   paintShrine, paintCathedral,
 } from './art.js'
 import {
@@ -37,10 +37,42 @@ function lineRect(x1, y1, x2, y2, w, b) {
   }
   return false
 }
+function normUpperAngle(a) {
+  return a > Math.PI * 0.5 ? a - TAU : a
+}
+function arcRect(cx, cy, r, a0, a1, box) {
+  if (!circleRect(cx, cy, r, box)) return false
+  const lo = Math.min(a0, a1)
+  const hi = Math.max(a0, a1)
+  if (hi - lo >= TAU - 0.01) return true
+  const bx0 = box.x, bx1 = box.x + box.w, by0 = box.y, by1 = box.y + box.h
+  const bxm = (bx0 + bx1) * 0.5, bym = (by0 + by1) * 0.5
+  const nx = clamp(cx, bx0, bx1), ny = clamp(cy, by0, by1)
+  // Very close to arc origin while the sweep is active
+  if ((nx - cx) ** 2 + (ny - cy) ** 2 <= 44 * 44) return true
+  const pts = [
+    [nx, ny], [bxm, bym],
+    [bx0, by0], [bx1, by0], [bx0, by1], [bx1, by1],
+    [bxm, by0], [bxm, by1], [bx0, bym], [bx1, bym],
+  ]
+  const r2 = r * r
+  for (const [px, py] of pts) {
+    const dx = px - cx, dy = py - cy
+    if (dx * dx + dy * dy <= r2) {
+      const ang = normUpperAngle(Math.atan2(dy, dx))
+      if (ang >= lo && ang <= hi) return true
+    }
+  }
+  const rayR = Math.max(0, r - 3)
+  if (lineRect(cx, cy, cx + Math.cos(lo) * rayR, cy + Math.sin(lo) * rayR, 4, box)) return true
+  if (lineRect(cx, cy, cx + Math.cos(hi) * rayR, cy + Math.sin(hi) * rayR, 4, box)) return true
+  return false
+}
 function hazardHits(h, box) {
   if (h.shape === 'rect') return rectRect(h, box)
   if (h.shape === 'circle') return circleRect(h.x, h.y, h.r, box)
   if (h.shape === 'line') return lineRect(h.x1, h.y1, h.x2, h.y2, h.w, box)
+  if (h.shape === 'arc') return arcRect(h.cx, h.cy, h.r, h.a0, h.a1, box)
   if (h.shape === 'screen') return true
   return false
 }
@@ -106,12 +138,12 @@ function drawStarBurst(ctx, x, y, r, color = '#7fe8ff', alpha = 1) {
 const PC = {
   accel: 3000, airAccel: 2300, maxRun: 340, friction: 2600, airFriction: 520,
   gravity: 2300, jumpV: 912, djumpV: 832, maxFall: 1150,
-  dashV: 1118, dashT: 0.17, dashCD: 0.15, dashIF: 0.16, parryWin: 0.24,
+  dashV: 1118, dashT: 0.17, dashCD: 0.2, dashIF: 0.16, parryWin: 0.24, shigureParryWin: 0.06,
 }
 
 // air dashes allowed before landing
 const AIR_DASHES = 3
-// after a parry, every hit is blocked with no damage for this long (seconds)
+// after a parry, every hit is blocked with no damage for this long (seconds), until the player attacks
 const PARRY_SHIELD = 3
 
 class Player {
@@ -126,9 +158,9 @@ class Player {
     this.hp = 100; this.maxHp = 100; this.hpShown = 100; this.hpHold = 0
     this.dashT = 0; this.dashCD = 0; this.dashIF = 0; this.dashBuf = 0; this.dashDir = 1; this.dashMileIdx = 0
     this.attackT = -1; this.attackKind = 0; this.combo = 0; this.comboWindow = 0; this.hitSet = new Set()
-    this.guarding = false; this.parryT = 0; this.guardFlash = 0; this.guardComboT = 0
+    this.guarding = false; this.parryT = 0; this.parryAge = 99; this.guardFlash = 0; this.guardComboT = 0
     this.crouch = false
-    this.iframes = 0; this.hurtT = 0; this.dead = false; this.deadT = 0; this.parryShield = 0
+    this.iframes = 0; this.parryIframes = 0; this.hurtT = 0; this.dead = false; this.deadT = 0; this.parryShield = 0
     this.coyote = 0; this.jumpBuf = 0; this.runPh = 0; this.t = 0; this.landT = 0
     this.afterT = 0; this.pose = basePose(); this.flash = 0; this.parryCue = 0; this.squash = 1
     // Layer 1 feedback: visual-only spring recoil & squash-stretch (never alters hitbox coords!)
@@ -144,16 +176,30 @@ class Player {
     this.squashY = sy
   }
   box() {
-    if (this.crouch) return { x: this.x - 15, y: this.y - 64, w: 30, h: 62 }
+    if (this.crouch || this.dashT > 0) return { x: this.x - 15, y: this.y - 64, w: 30, h: 62 }
     return { x: this.x - 14, y: this.y - 114, w: 28, h: 110 }
+  }
+  parryWin(h = null) {
+    if (h && h.parryWin != null) return h.parryWin
+    if (this.g.boss instanceof Shigure) {
+      if (!h && this.g.boss.currentAttack === 'iai') return PC.parryWin
+      return PC.shigureParryWin
+    }
+    return PC.parryWin
+  }
+  canParry(h) {
+    if (!this.guarding || (h && h.unparryable)) return false
+    return this.parryAge < this.parryWin(h)
   }
   update(dt, inp) {
     const g = this.g
     this.t += dt
     this.iframes = Math.max(0, this.iframes - dt)
+    this.parryIframes = Math.max(0, (this.parryIframes || 0) - dt)
     this.parryShield = Math.max(0, (this.parryShield || 0) - dt)
-    this.dashCD = Math.max(0, this.dashCD - dt)
+    if (this.dashT <= 0) this.dashCD = Math.max(0, this.dashCD - dt)
     this.dashIF = Math.max(0, this.dashIF - dt)
+    this.parryAge = Math.min(99, this.parryAge + dt)
     this.parryT = Math.max(0, this.parryT - dt)
     this.flash = Math.max(0, this.flash - dt)
     this.parryCue = Math.max(0, this.parryCue - dt)
@@ -191,8 +237,13 @@ class Player {
     // ---- guard ----
     const wantGuard = control && inp.guardH && this.dashT <= 0
     if (control && inp.guardP && this.dashT <= 0) {
-      this.parryT = PC.parryWin
+      this.parryAge = 0
+      this.parryT = this.parryWin()
       this.attackT = -1
+    }
+    if (!wantGuard) {
+      this.parryAge = 99
+      this.parryT = 0
     }
     this.guarding = wantGuard
     this.crouch = control && inp.down && this.onGround && !this.guarding && this.dashT <= 0 && this.attackT < 0
@@ -212,6 +263,8 @@ class Player {
       this.dashMileIdx = 0
       this.attackT = -1
       this.guarding = false
+      this.parryAge = 99
+      this.parryT = 0
       if (!this.onGround) this.airDashes--
       this.vy = 0
       this.kickRecoil(-d * 30, 0, d * 0.08, 1.18, 0.88)
@@ -274,6 +327,18 @@ class Player {
     // ---- attack ----
     if (control && inp.attackP && this.dashT <= 0 && !this.guarding && (this.attackT < 0 || this.attackT > this.attackDur() * 0.55)) {
       this.crouch = false
+      if (this.parryShield > 0 || this.parryIframes > 0) {
+        const hadShield = this.parryShield > 0
+        this.parryShield = 0
+        this.parryIframes = 0
+        if (hadShield) {
+          const cx = this.x, cy = this.y - 66
+          for (let i = 0; i < 10; i++) {
+            const a = (i / 10) * TAU + rand(-0.2, 0.2)
+            g.spark(cx + Math.cos(a) * 46, cy + Math.sin(a) * 64, Math.cos(a) * rand(120, 260), Math.sin(a) * rand(120, 260), i % 2 ? '#ffd166' : '#ff6b8a', 0.28)
+          }
+        }
+      }
       if (this.onGround) {
         this.combo = this.comboWindow > 0 && this.combo < 3 && this.attackKind !== 4 ? this.combo + 1 : 1
         this.attackKind = this.combo
@@ -526,7 +591,7 @@ class Boss {
     this.visible = true; this.intangible = false; this.alpha = 1
     this.routine = null; this.waitT = 0; this.waitFn = null
     this.flash = 0; this.hitTint = 0; this.stagger = 0; this.phase2 = false; this.pendingPhase = false
-    this.last = ''; this.afterT = 0; this.trail = 0; this.trailColor = '#8a4dff'
+    this.last = ''; this.currentAttack = ''; this.afterT = 0; this.trail = 0; this.trailColor = '#8a4dff'
     this.dead = false; this.active = false
     // Layer 1 feedback: visual-only spring recoil & squash-stretch on hit!
     this.recoilX = 0; this.recoilY = 0; this.recoilVx = 0; this.recoilVy = 0
@@ -561,29 +626,56 @@ class Boss {
     return true
   }
   onDamaged() {}
-  staggerFor(sec) {
+  staggerFor(sec, opt = {}) {
     if (this.dead) return
-    this.stagger = sec
-    this.routine = this.staggerRoutine(sec)
-    this.waitT = 0; this.waitFn = null
-  }
-  *staggerRoutine(sec) {
     const g = this.g
+    this.stagger = sec
+    this.staggerMax = sec
+    // Apply stun state immediately (even during parry hitstop!) so invisible/airborne bosses materialize & shatter mirrors right away
     this.setAnim('hurt')
     this.visible = true; this.intangible = false; this.alpha = 1
     this.trail = 0
     this.whip = null
     if (g.mirrors.length) { for (const m of g.mirrors) g.shards(m.x, m.y, 10, 220); g.mirrors = []; this.mirrors = [] }
+    g.mirrorDarkTarget = 0
     g.magicCircle = null
     g.eclipseBell = null
-    this.y = GROUND - (this.hover || 0)
-    this.vx = -this.dir * 200
-    yield sec
+    g.zangetsu = null
+    if (opt.x != null) this.x = clamp(opt.x, LEFT + 55, RIGHT - 55)
+    else this.x = clamp(this.x, LEFT + 55, RIGHT - 55)
+    const targetY = GROUND - (this.hover || 0)
+    if (opt.y != null) this.y = Math.min(targetY, opt.y)
+    this.vx = opt.inPlace ? 0 : -this.dir * 180
+    this.routine = this.staggerRoutine(sec, targetY)
+    this.currentAttack = ''
+    this.waitT = 0; this.waitFn = null
+  }
+  *staggerRoutine(sec, targetY = GROUND - (this.hover || 0)) {
+    const g = this.g
+    let vy = 0
+    let elapsed = 0
+    while (elapsed < sec) {
+      const dt = g.dt
+      elapsed += dt
+      this.stagger = Math.max(0, sec - elapsed)
+      if (this.y < targetY) {
+        vy += 2100 * dt
+        this.y = Math.min(targetY, this.y + vy * dt)
+        if (this.y >= targetY) {
+          g.vfx.spawnDustPuff(this.x, GROUND, 0, 5, '#ffd166')
+          g.sound.play('land')
+        }
+      }
+      yield
+    }
+    this.y = targetY
+    this.vx = 0
     this.stagger = 0
   }
   die() {
     this.dead = true
     this.routine = null
+    this.currentAttack = ''
     this.g.bossDefeated(this)
   }
   run(dt) {
@@ -684,6 +776,24 @@ class Boss {
       ctx.globalAlpha = 1
       ctx.globalCompositeOperation = 'source-over'
     }
+    // Orbiting golden stun halo & stars above head while staggered
+    if (this.stagger > 0 && !this.dead) {
+      const hx = this.x, hy = this.y - this.spec.renderH * 0.96
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.strokeStyle = 'rgba(255,209,102,0.75)'
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.ellipse(hx, hy, 38, 10, 0, 0, TAU)
+      ctx.stroke()
+      for (let i = 0; i < 3; i++) {
+        const a = this.t * 6.5 + (i * TAU) / 3
+        const sx = hx + Math.cos(a) * 38
+        const sy = hy + Math.sin(a) * 10
+        drawAnamorphicGleam(ctx, sx, sy, 14, '#ffd166', '#ff4d7a', 0.95, a)
+      }
+      ctx.restore()
+    }
   }
 }
 
@@ -740,41 +850,6 @@ class Shigure extends Boss {
     this.pose = p
   }
   drawSelf(ctx) {
-    // Swirling magenta-violet spider lily vortex during Sakura Storm (Image 1 middle-left)
-    if (this.anim === 'spin' && this.visible && !this.dead) {
-      const t = this.t
-      const cx = this.x, cy = this.y - 84
-      ctx.save()
-      ctx.globalCompositeOperation = 'lighter'
-      glow(ctx, cx, cy, 170, '#9b30ff', 0.45)
-      for (let i = 0; i < 4; i++) {
-        const a0 = t * (i % 2 ? 4.2 : -3.5) + i * 1.57
-        const rx = 120 + i * 28, ry = 46 + i * 14
-        ctx.save()
-        ctx.translate(cx, cy)
-        ctx.rotate(Math.sin(t * 1.4 + i) * 0.35 + (i % 2 ? 0.3 : -0.3))
-        ctx.strokeStyle = i % 2 ? '#c050ff' : '#ff3070'
-        ctx.lineWidth = 6 - i * 0.8
-        ctx.globalAlpha = 0.72
-        ctx.beginPath()
-        ctx.ellipse(0, 0, rx, ry, 0, a0, a0 + 3.8)
-        ctx.stroke()
-        ctx.strokeStyle = '#ffffff'
-        ctx.lineWidth = 1.8
-        ctx.beginPath()
-        ctx.ellipse(0, 0, rx, ry, 0, a0 + 0.3, a0 + 2.6)
-        ctx.stroke()
-        ctx.restore()
-      }
-      ctx.restore()
-      // Orbiting red spider lilies (彼岸花) around Shigure!
-      for (let i = 0; i < 6; i++) {
-        const a = t * 2.6 + (i / 6) * TAU
-        const lx = cx + Math.cos(a) * 145
-        const ly = cy + Math.sin(a) * 62
-        drawSpiderLily(ctx, lx, ly, 16 + (i % 2) * 5, a * 1.5, 0.92)
-      }
-    }
     super.drawSelf(ctx)
     // Ambient maneki-vfx electric_crackle_2d around katana & body in stance, air, raise, or Phase 2!
     if (this.visible && !this.dead && (this.phase2 || this.anim === 'stance' || this.anim === 'air' || this.anim === 'raise')) {
@@ -790,7 +865,7 @@ class Shigure extends Boss {
     // anti-air if the player hangs right above
     if (Math.abs(pl.x - this.x) < 150 && pl.y < GROUND - 130 && Math.random() < 0.7 && this.last !== 'tsubame') return this.wrap('tsubame', this.tsubame())
     const list = [['iai', 3], ['clones', 2], ['crescent', 2], ['thousand', 2]]
-    if (this.phase2) list.push(['storm', 2])
+    if (this.phase2) list.push(['zangetsu', 3])
     const opts = list.filter(([n]) => n !== this.last)
     let sum = opts.reduce((a, [, w]) => a + w, 0)
     let r = Math.random() * sum
@@ -801,7 +876,12 @@ class Shigure extends Boss {
   *wrap(name, gen) {
     this.last = name
     yield* this.reposition()
-    yield* gen
+    this.currentAttack = name
+    try {
+      yield* gen
+    } finally {
+      this.currentAttack = ''
+    }
   }
   *reposition() {
     const pl = this.player
@@ -846,7 +926,7 @@ class Shigure extends Boss {
     const y = GROUND - 66
     let endX = d > 0 ? Math.min(RIGHT - 30, Math.max(pl.x + 240, this.x + 420)) : Math.max(LEFT + 30, Math.min(pl.x - 240, this.x - 420))
     const startX = this.x
-    g.addHazard({ shape: 'line', x1: startX, y1: y, x2: endX, y2: y, w: 3, warn: this.P(0.55, 0.42), dur: 0, dmg: 0, draw: drawWarnLine('#7fe8ff') })
+    g.addHazard({ shape: 'line', x1: startX, y1: y, x2: endX, y2: y, w: 3, warn: this.P(0.55, 0.42), dur: 0, dmg: 0, owner: this, draw: drawWarnLine('#7fe8ff') })
     for (let i = 0; i < 3; i++) g.glint(this.x + d * 18, this.y - 76)
     yield this.P(0.55, 0.42)
     // Launch ground scorch + wind-kick + electric burst
@@ -855,7 +935,7 @@ class Shigure extends Boss {
     g.sound.play('iai')
     this.setAnim('dash')
     this.makePose()
-    const body = g.addHazard({ shape: 'rect', x: 0, y: 0, w: 66, h: 120, warn: 0, dur: 99, dmg: 18, melee: true, owner: this, draw: null,
+    const body = g.addHazard({ shape: 'rect', x: 0, y: 0, w: 66, h: 120, warn: 0, dur: 99, dmg: 18, melee: true, rush: true, parryWin: PC.parryWin, owner: this, draw: null,
       update: (h) => { h.x = this.x - 33; h.y = this.y - 126 } })
     const speed = 2700
     const span = Math.max(1, Math.abs(endX - startX))
@@ -897,7 +977,7 @@ class Shigure extends Boss {
       const lx1 = cx - len / 2, ly1 = yy - tilt * len / 2
       const lx2 = cx + len / 2, ly2 = yy + tilt * len / 2
       g.addHazard({ shape: 'line', x1: lx1, y1: ly1, x2: lx2, y2: ly2, w: 16,
-        warn: 0.42 + i * 0.1, dur: 0.1, dmg: 12, sound: 'zap', draw: drawSlashLine('#7fe8ff'),
+        warn: 0.42 + i * 0.1, dur: 0.1, dmg: 12, parryWin: PC.parryWin, sound: 'zap', draw: drawSlashLine('#7fe8ff'),
         onActive: () => {
           g.star(cx + rand(-len * 0.28, len * 0.28), yy, '#7fe8ff')
           g.vfx.spawnLightningStrike(lx1, ly1, lx2, ly2, {
@@ -990,26 +1070,34 @@ class Shigure extends Boss {
     const lines = []
     for (let i = 0; i < n; i++) {
       const pl = this.player
-      const px = clamp(pl.x + rand(-140, 140), 60, W - 60)
-      const py = rand(GROUND - 200, GROUND - 20)
+      const firstHit = i === 0
+      const px = firstHit
+        ? clamp(pl.x + rand(-24, 24), 60, W - 60)
+        : clamp(pl.x + rand(-140, 140), 60, W - 60)
+      const py = firstHit
+        ? clamp(pl.y - 58 + rand(-20, 20), GROUND - 160, GROUND - 35)
+        : rand(GROUND - 200, GROUND - 20)
       const ang = rand(-0.9, 0.9) + (Math.random() < 0.5 ? 0 : Math.PI / 2)
       const L = lineThrough(px, py, ang)
       lines.push(L)
-      g.addHazard({ shape: 'line', ...L, w: 18, warn: first + i * 0.11, dur: 0.09, dmg: 11, sound: 'zap', draw: drawSlashLine('#7fe8ff'),
+      const lineCol = firstHit ? '#7fe8ff' : '#ffd0e0'
+      g.addHazard({ shape: 'line', ...L, w: 18, warn: first + i * 0.11, dur: 0.09, dmg: 11, sound: 'zap', melee: true, rush: true, unparryable: !firstHit, owner: this,
+        getStunPos: () => ({ x: clamp(this.player.x + this.player.dir * 95, LEFT + 60, RIGHT - 60), y: GROUND }),
+        draw: drawSlashLine(lineCol),
         onActive: () => {
-          g.ghostAlong(this, L, '#7fe8ff')
-          g.star(px, py, '#bff6ff')
+          g.ghostAlong(this, L, firstHit ? '#7fe8ff' : '#ff7fa8')
+          g.star(px, py, firstHit ? '#bff6ff' : '#ffd0e0')
           // Segment clamped near arena so lightning forks concentrate right around the intersection!
           const sx1 = px - Math.cos(ang) * 460, sy1 = py - Math.sin(ang) * 460
           const sx2 = px + Math.cos(ang) * 460, sy2 = py + Math.sin(ang) * 460
           g.vfx.spawnLightningStrike(sx1, sy1, sx2, sy2, {
             leaderDur: 0.01, mainDur: 0.26, dur: 0.85, width: 5.2, jitter: 0.12, branches: 4,
-            primary: '#7fe8ff', secondary: '#8a3dff', ember: '#ff4d8a', groundImpact: false,
+            primary: firstHit ? '#7fe8ff' : '#ffb7d0', secondary: firstHit ? '#8a3dff' : '#d6234a', ember: '#ff4d8a', groundImpact: false,
           })
-          g.vfx.spawnSlashResidue(sx1, sy1, sx2, sy2, { width: 8, dur: 1.15, primary: '#7fe8ff', secondary: '#8a3dff', electric: true })
-          g.vfx.spawnGroundScorch(px, 65, { primary: '#7fe8ff', secondary: '#7a3dff', ember: '#c084ff', dur: 1.0 })
+          g.vfx.spawnSlashResidue(sx1, sy1, sx2, sy2, { width: 8, dur: 1.15, primary: firstHit ? '#7fe8ff' : '#ffb7d0', secondary: firstHit ? '#8a3dff' : '#d6234a', electric: true })
+          g.vfx.spawnGroundScorch(px, 65, { primary: firstHit ? '#7fe8ff' : '#ffb7d0', secondary: firstHit ? '#7a3dff' : '#d6234a', ember: '#c084ff', dur: 1.0 })
           if (i % 2 === 0) g.shard(px + rand(-90, 90), py + rand(-70, 40), rand(-120, 120), rand(-140, 40), rand(14, 26), 0.85)
-          if (i === n - 1) g.vfx.spawnImpactFrame(px, py, { color: '#7fe8ff', accent: '#ffffff', dim: 0.45, dur: 0.22 })
+          if (i === n - 1) g.vfx.spawnImpactFrame(px, py, { color: '#ff7fa8', accent: '#ffffff', dim: 0.45, dur: 0.22 })
         } })
     }
     yield first + n * 0.11 + 0.2
@@ -1052,35 +1140,372 @@ class Shigure extends Boss {
     this.setAnim('idle')
     yield 0.3
   }
-  // --- 桜嵐 (phase 2): spiral of sakura petals
-  *storm() {
+  // --- 斬月 (phase 2): slice the moon into a crescent, clad the katana in a colossal crescent blade,
+  //     sweep low (jump over), then cleave diagonally down from the screen edge (only the opposite map edge is safe, unblockable except Just-Guard),
+  //     then shatter the moon into a rain of lightning!
+  *zangetsu() {
     const g = this.g
-    g.skill('skillStorm')
-    yield* this.flicker(W / 2 + rand(-80, 80), GROUND, 2200)
-    this.setAnim('spin')
+    g.skill('skillZangetsu', true)
+    // Position near the arena edge opposite the player so the half-screen crescent sweeps dramatically across
+    const fromRight = this.player.x < W * 0.5
+    const anchorX = fromRight ? RIGHT - 110 : LEFT + 110
+    yield* this.flicker(anchorX, GROUND, 2500)
+    const d = fromRight ? -1 : 1
+    this.dir = d
+    this.setAnim('stance')
+
+    const moonX = 945, moonY = 118, moonR = 76
+    const z = {
+      moonX, moonY, moonR,
+      t: 0,
+      dark: 0,
+      moonState: 'full', // 'full' -> 'slicing' -> 'crescent' -> 'shattered' -> 'restoring'
+      sliceP: 0,
+      flyP: 0,           // crescent traveling from sky moon down onto Shigure's katana (0..1)
+      returnP: 0,        // crescent flying back up to shatter the moon (0..1)
+      bladePower: 0,     // 0..1 glow of the colossal crescent clad on Shigure's blade
+      bladeMode: 'none', // 'lowWarn' | 'highWarn' | 'hold'
+      bladeDir: d,
+      moonShards: [],
+    }
+    g.zangetsu = z
+    g.cutin('shigure', 'skillZangetsu', '#7fe8ff', 0.85)
     g.sound.play('charge')
-    yield 0.45
-    let base = Math.random() * TAU
-    const T = 2.8
-    let tt = 0, emit = 0
-    while (tt < T) {
-      tt += g.dt
-      emit -= g.dt
-      const spin = tt < T / 2 ? 1.7 : -1.9
-      base += spin * g.dt
-      if (emit <= 0) {
-        emit = 0.1
-        for (let k = 0; k < 3; k++) {
-          const a = base + (k * TAU) / 3
-          g.addHazard({ shape: 'circle', x: this.x + Math.cos(a) * 30, y: this.y - 60 + Math.sin(a) * 30, r: 9, warn: 0, dur: 9, dmg: 9, parry: 'destroy',
-            vx: Math.cos(a) * 250, vy: Math.sin(a) * 250, proj: true, rot: rand(0, 6), draw: drawPetalBullet })
-        }
-        if (Math.random() < 0.3) g.sound.play('shoot')
-      }
+
+    // 1. Darken the shrine night sky & awaken the moon (let cut-in clear before slicing the moon!)
+    for (let t = 0; t < 0.72; t += g.dt) {
+      z.dark = lerp(0, 0.48, easeOut(t / 0.72))
       yield
     }
+    z.dark = 0.48
+
+    // 2. Slice the background moon into a glowing crescent!
+    this.setAnim('raise')
+    z.moonState = 'slicing'
+    g.sound.play('iai')
+    g.sound.play('zap')
+    g.shake(9)
+    g.vfx.spawnSlashResidue(moonX - 150, moonY + 110, moonX + 150, moonY - 110, {
+      width: 14, dur: 1.1, primary: '#bff6ff', secondary: '#8a3dff', electric: true,
+    })
+    g.vfx.spawnLightningStrike(this.x + d * 40, this.y - 120, moonX, moonY, {
+      leaderDur: 0.01, mainDur: 0.28, dur: 0.72, width: 6, jitter: 0.14, branches: 4,
+      primary: '#7fe8ff', secondary: '#8a3dff', groundImpact: false,
+    })
+    g.vfx.spawnImpactFrame(moonX, moonY, { color: '#7fe8ff', accent: '#ffffff', dim: 0.42, dur: 0.2 })
+    g.star(moonX, moonY, '#bff6ff')
+    for (let t = 0; t < 0.28; t += g.dt) {
+      z.sliceP = clamp(t / 0.28, 0, 1)
+      yield
+    }
+    z.moonState = 'crescent'
+
+    // 3. Draw the severed luminous crescent down onto Shigure's katana!
+    g.sound.play('sheath')
+    for (let t = 0; t < 0.42; t += g.dt) {
+      z.flyP = easeOut(clamp(t / 0.42, 0, 1))
+      z.bladePower = z.flyP
+      yield
+    }
+    z.flyP = 1
+    z.bladePower = 1
+    g.vfx.spawnShockRing(this.x + d * 50, this.y - 95, { r0: 14, r1: 180, dur: 0.36, primary: '#7fe8ff', secondary: '#8a3dff', thickness: 11 })
+    g.shake(6)
+
+    // Helper: spawn a colossal half-screen (640px) horizontal crescent sweep across the arena
+    const runSweep = (band, sweepDir, warnDur) => {
+      const isLow = band === 'low'
+      // Low sweep: GROUND-104..GROUND+4 (clean single/double jump clearance!)
+      // High sweep: GROUND-376..GROUND-82 (hits standing/jumping; dash ducks cleanly underneath at y=GROUND-64..GROUND!)
+      const bandTop = isLow ? GROUND - 104 : GROUND - 376
+      const bandH = isLow ? 108 : 294
+      const bandMidY = bandTop + bandH * 0.5
+      const startX = sweepDir > 0 ? LEFT - 160 : RIGHT + 160
+      const endX = sweepDir > 0 ? RIGHT + 260 : LEFT - 260
+      const bladeW = 640 // half-screen colossal crescent!
+      const hitW = 300
+      const sweepDur = 0.56
+
+      // Telegraph danger band across the arena
+      g.addHazard({
+        shape: 'rect', x: LEFT, y: bandTop, w: RIGHT - LEFT, h: bandH,
+        warn: warnDur, dur: 0, dmg: 0, owner: this,
+        band, sweepDir,
+        draw: drawZangetsuWarn,
+      })
+
+      return {
+        launch: () => {
+          let prog = 0
+          let scorchT = 0
+          g.sound.play('iai')
+          g.sound.play('zap')
+          g.shake(12)
+          g.camera.punch(sweepDir * 195, isLow ? 28 : -32, sweepDir * 0.024)
+          g.camera.addZoomPunch(0.038, sweepDir * 0.01)
+          g.vfx.spawnImpactFrame(W * 0.5, bandMidY, {
+            color: isLow ? '#7fe8ff' : '#c060ff', accent: '#ffffff', dim: 0.44, dur: 0.22,
+          })
+          g.vfx.spawnSlashResidue(
+            sweepDir > 0 ? LEFT : RIGHT, bandMidY,
+            sweepDir > 0 ? RIGHT : LEFT, bandMidY,
+            { width: isLow ? 16 : 20, dur: 1.05, primary: isLow ? '#7fe8ff' : '#d084ff', secondary: '#6a24e8', electric: true }
+          )
+          g.addHazard({
+            shape: 'rect',
+            x: startX - hitW * 0.5, y: bandTop + 4, w: hitW, h: bandH - 8,
+            warn: 0, dur: sweepDur, dmg: 18, unblockable: !isLow, owner: this,
+            band, sweepDir, bladeW, bladeH: bandH + (isLow ? 28 : 44),
+            cx: startX, cy: bandMidY, prog: 0,
+            update: (h, dt) => {
+              prog = clamp(h.t / sweepDur, 0, 1)
+              h.prog = prog
+              h.cx = lerp(startX, endX, prog)
+              h.x = h.cx - hitW * 0.5
+              scorchT -= dt
+              if (scorchT <= 0) {
+                scorchT = 0.055
+                const sx = clamp(h.cx, LEFT + 20, RIGHT - 20)
+                if (isLow) {
+                  g.vfx.spawnGroundScorch(sx, 78, { primary: '#7fe8ff', secondary: '#8a3dff', ember: '#c084ff', dur: 1.0 })
+                  g.vfx.spawnDustPuff(sx, GROUND, sweepDir, 3, '#9fe8ff')
+                }
+                for (let k = 0; k < 4; k++) {
+                  g.spark(sx + rand(-180, 180), bandMidY + rand(-bandH * 0.4, bandH * 0.4),
+                    sweepDir * rand(220, 620), rand(-140, 140), k % 2 ? '#bff6ff' : '#c084ff', 0.34)
+                }
+                if (Math.random() < 0.7) g.petal(sx + rand(-120, 120), bandMidY + rand(-40, 40), sweepDir * rand(140, 320), rand(-180, 40), 1.0)
+              }
+            },
+            draw: drawZangetsuSweep,
+          })
+          return sweepDur
+        },
+      }
+    }
+
+    // 4. Low Sweep (Jump over!)
+    this.dir = d
+    this.setAnim('stance')
+    z.bladeMode = 'lowWarn'
+    z.bladeDir = d
+    g.sound.play('warn')
+    const lowWarn = 0.62
+    const lowSweep = runSweep('low', d, lowWarn)
+    yield lowWarn
+    this.setAnim('swing')
+    z.bladeMode = 'none'
+    z.bladePower = 0.35
+    // Step forward slightly with the cleave
+    this.x = clamp(this.x + d * 70, LEFT + 80, RIGHT - 80)
+    const lowDur = lowSweep.launch()
+    yield lowDur + 0.34
+
+    // 5. Second Strike: Colossal diagonal overhead cleave from the arena edge — only the opposite map edge is safe!
+    //    (unblockable except Just-Guard; dash to the far edge or parry the falling crescent blade!)
+    const slashFromRight = this.player.x >= W * 0.5
+    const slashDir = slashFromRight ? -1 : 1
+    const edgeX = slashFromRight ? RIGHT - 65 : LEFT + 65
+    const arcCx = slashFromRight ? RIGHT + 40 : LEFT - 40 // Just behind Shigure's wall so her own edge has zero blind spot
+    const arcCy = GROUND + 10
+    const arcR = 1055 // Reaches ground at x=1055 (from left) or x=225 (from right), leaving only ~170px safe zone at the far map edge!
+    const startAng = slashFromRight ? -Math.PI * 0.44 : -Math.PI * 0.56
+    const endAng = slashFromRight ? -Math.PI - 0.06 : 0.06
+    const aMin = Math.min(startAng, endAng)
+    const aMax = Math.max(startAng, endAng)
+    const bladeSpan = 0.58 // Active angular thickness of the falling colossal crescent blade
+
+    yield* this.flicker(edgeX, GROUND, 2800)
+    this.dir = slashDir
+    this.setAnim('raise')
+    z.bladeMode = 'arcWarn'
+    z.bladeDir = slashDir
+    z.bladePower = 1
+    g.sound.play('sheath')
+    g.sound.play('warn')
+
+    const arcWarn = 1.15
+    const arcDur = 0.40
+
+    // Telegraph: massive diagonal cleave arc spanning from Shigure's screen edge down to just short of the opposite edge!
+    g.addHazard({
+      shape: 'arc', cx: arcCx, cy: arcCy, r: arcR,
+      a0: aMin, a1: aMax, aMin, aMax,
+      warn: arcWarn, dur: 0, dmg: 0, owner: this,
+      arcDir: slashDir, startAng, endAng,
+      draw: drawZangetsuArcWarn,
+    })
+    yield arcWarn
+
+    this.setAnim('swing')
+    z.bladeMode = 'arcActive'
+    z.bladePower = 0
+    g.sound.play('iai')
+    g.sound.play('zap')
+    g.shake(13)
+    g.camera.punch(slashDir * 155, 65, slashDir * 0.026)
+    g.camera.addZoomPunch(0.048, slashDir * 0.014)
+    g.vfx.spawnImpactFrame(W * 0.5, GROUND - 260, {
+      color: '#c870ff', accent: '#ffffff', dim: 0.44, dur: 0.22,
+    })
+
+    let arcScorchT = 0
+    let groundSlamDone = false
+    g.addHazard({
+      shape: 'arc',
+      cx: arcCx, cy: arcCy, r: arcR,
+      a0: startAng, a1: startAng, aMin, aMax,
+      warn: 0, dur: arcDur, dmg: 18, unblockable: true, owner: this,
+      arcDir: slashDir, startAng, endAng, bladeSpan, headAng: startAng, prog: 0,
+      update: (h, dt) => {
+        const prog = clamp(h.t / arcDur, 0, 1)
+        h.prog = prog
+        const head = lerp(startAng, endAng, prog)
+        const tail = head - slashDir * bladeSpan
+        h.headAng = head
+        h.a0 = clamp(Math.min(head, tail), aMin, aMax)
+        h.a1 = clamp(Math.max(head, tail), aMin, aMax)
+        arcScorchT -= dt
+        if (arcScorchT <= 0) {
+          arcScorchT = 0.04
+          const tipX = arcCx + Math.cos(head) * arcR
+          const tipY = arcCy + Math.sin(head) * arcR
+          if (tipY >= GROUND - 110) {
+            const gx = clamp(tipX, LEFT + 20, RIGHT - 20)
+            g.vfx.spawnGroundScorch(gx, 92, { primary: '#d49eff', secondary: '#ff3a66', ember: '#7fe8ff', dur: 1.1 })
+            g.vfx.spawnDustPuff(gx, GROUND, slashDir, 4, '#d49eff')
+          }
+          for (let k = 0; k < 6; k++) {
+            const rr = rand(arcR * 0.25, arcR)
+            const sx = arcCx + Math.cos(head) * rr
+            const sy = arcCy + Math.sin(head) * rr
+            if (sx < -40 || sx > W + 40 || sy < -40 || sy > GROUND + 20) continue
+            const tx = -Math.sin(head) * slashDir
+            const ty = Math.cos(head) * slashDir
+            g.spark(sx, sy, tx * rand(240, 620) + rand(-80, 80), ty * rand(240, 620) + rand(-80, 80),
+              k % 2 ? '#e6c8ff' : '#ff5a8a', 0.34)
+          }
+          if (Math.random() < 0.8) {
+            const rr = rand(arcR * 0.35, arcR * 0.95)
+            const px = arcCx + Math.cos(head) * rr
+            const py = arcCy + Math.sin(head) * rr
+            if (px >= 0 && px <= W && py >= 0 && py <= GROUND) {
+              g.petal(px, py, slashDir * rand(140, 320), rand(-140, 80), 1.0)
+            }
+          }
+        }
+        // Earth-shattering impact when the colossal diagonal blade slams into the shrine floor!
+        if (!groundSlamDone && prog >= 0.86) {
+          groundSlamDone = true
+          const farEdgeX = slashDir > 0
+            ? arcCx + Math.sqrt(Math.max(0, arcR * arcR - (GROUND - arcCy) ** 2))
+            : arcCx - Math.sqrt(Math.max(0, arcR * arcR - (GROUND - arcCy) ** 2))
+          g.sound.play('bigHit')
+          g.shake(15)
+          g.camera.punch(slashDir * 95, 130, slashDir * 0.02)
+          g.vfx.spawnSlashResidue(
+            clamp(edgeX, LEFT, RIGHT), GROUND - 16,
+            clamp(farEdgeX, LEFT, RIGHT), GROUND - 6,
+            { width: 22, dur: 1.15, primary: '#e6b4ff', secondary: '#ff3a72', electric: true }
+          )
+          g.vfx.spawnShockRing(clamp(farEdgeX, LEFT + 20, RIGHT - 20), GROUND + 2, {
+            r0: 18, r1: 185, dur: 0.42, ground: true, primary: '#e6b4ff', secondary: '#ff3a72', thickness: 13,
+          })
+          for (let i = 0; i < 6; i++) {
+            const gx = lerp(clamp(edgeX, LEFT + 30, RIGHT - 30), clamp(farEdgeX, LEFT + 30, RIGHT - 30), i / 5)
+            g.vfx.spawnGroundScorch(gx, 108, { primary: '#d49eff', secondary: '#ff3a66', ember: '#7fe8ff', dur: 1.2 })
+            g.vfx.spawnDustPuff(gx, GROUND, slashDir, 3, '#e8c4ff')
+          }
+        }
+      },
+      draw: drawZangetsuArcSweep,
+    })
+    yield arcDur + 0.26
+
+    // 6. Hurl the crescent back into the sky & shatter the moon into a rain of lightning!
+    this.setAnim('raise')
+    g.sound.play('charge')
+    z.bladePower = 1
+    for (let t = 0; t < 0.32; t += g.dt) {
+      z.returnP = clamp(t / 0.32, 0, 1)
+      z.bladePower = 1 - z.returnP
+      yield
+    }
+    z.bladePower = 0
+    z.moonState = 'shattered'
+    g.sound.play('shatter')
+    g.sound.play('bell', { pitch: 1.32 })
+    g.flashScreen('#cff8ff', 0.52)
+    g.shake(14)
+    g.camera.punch(0, 130, 0.02)
+    g.vfx.spawnImpactFrame(moonX, moonY, { color: '#7fe8ff', accent: '#ffffff', dim: 0.56, dur: 0.3 })
+    g.vfx.spawnShockRing(moonX, moonY, { r0: 20, r1: 310, dur: 0.55, primary: '#bff6ff', secondary: '#8a3dff', thickness: 14 })
+    // Spawn luminous moon shards cascading across the sky
+    for (let i = 0; i < 44; i++) {
+      const a = rand(0, TAU)
+      const sp = rand(90, 440)
+      z.moonShards.push({
+        x: moonX + Math.cos(a) * rand(0, moonR * 0.8),
+        y: moonY + Math.sin(a) * rand(0, moonR * 0.8),
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - rand(40, 140),
+        rot: rand(0, TAU),
+        vr: rand(-8, 8),
+        size: rand(7, 22),
+        life: rand(1.4, 2.2),
+        max: 2.2,
+      })
+    }
+
+    // Rain of lightning bolts falling from the shattered moon!
+    const bolts = 11
+    let prevX = -999
+    for (let i = 0; i < bolts; i++) {
+      let lx
+      if (i % 3 === 1) {
+        lx = clamp(this.player.x + rand(-48, 48), LEFT + 55, RIGHT - 55)
+      } else {
+        for (let tries = 0; tries < 6; tries++) {
+          lx = rand(LEFT + 60, RIGHT - 60)
+          if (Math.abs(lx - prevX) > 130) break
+        }
+      }
+      prevX = lx
+      const skyX = lerp(moonX, lx, 0.65) + rand(-30, 30)
+      const warnT = 0.54
+      g.addHazard({
+        shape: 'rect', x: lx - 22, y: 0, w: 44, h: GROUND + 8,
+        warn: warnT, dur: 0.13, dmg: 12, owner: this, sound: 'zap',
+        lx, skyX,
+        draw: drawMoonBoltWarn,
+        onActive: () => {
+          g.shake(6)
+          g.vfx.spawnLightningStrike(skyX, -20, lx, GROUND, {
+            leaderDur: 0.01, mainDur: 0.28, dur: 0.82, width: 7.5, jitter: 0.15, branches: 4,
+            core: '#ffffff', primary: '#7fe8ff', secondary: '#8a3dff', ember: '#e0b8ff', groundImpact: true,
+          })
+          g.vfx.spawnGroundScorch(lx, 62, { primary: '#7fe8ff', secondary: '#8a3dff', ember: '#c084ff', dur: 1.0 })
+          g.vfx.spawnShockRing(lx, GROUND + 2, { r0: 10, r1: 95, dur: 0.3, ground: true, primary: '#7fe8ff', secondary: '#8a3dff', thickness: 9 })
+          g.star(lx, GROUND - 8, '#bff6ff')
+          for (let s = 0; s < 8; s++) g.spark(lx, GROUND - 4, rand(-360, 360), rand(-380, -60), s % 2 ? '#bff6ff' : '#a855ff', 0.36)
+        },
+      })
+      if (i % 2 === 0) g.sound.play('warn')
+      yield 0.115
+    }
+    yield 0.68
+
+    // 7. Fade out darkness and softly restore the moon for future cycles
+    z.moonState = 'restoring'
+    for (let t = 0; t < 0.45; t += g.dt) {
+      z.dark = lerp(0.48, 0, t / 0.45)
+      z.restoreP = clamp(t / 0.45, 0, 1)
+      yield
+    }
+    g.zangetsu = null
+    this.face()
     this.setAnim('idle')
-    yield 0.9
+    yield 0.65
   }
 }
 
@@ -1251,6 +1676,7 @@ class Vermilla extends Boss {
     const spots = [[130, GROUND - 82], [W - 130, GROUND - 82], [360, GROUND - 330], [W - 360, GROUND - 330], [W / 2, GROUND - 400]]
     this.mirrors = spots.map(([x, y]) => ({ x, y, glow: 0, appear: 0 }))
     g.mirrors = this.mirrors
+    g.mirrorDarkTarget = 0.62
     g.sound.play('mirror')
     this.setAnim('cast')
     yield 0.6
@@ -1281,7 +1707,7 @@ class Vermilla extends Boss {
       this.setAnim('dash')
       this.makePose()
       g.sound.play('mirror')
-      const body = g.addHazard({ shape: 'rect', x: 0, y: 0, w: 64, h: 140, warn: 0, dur: 99, dmg: 15, melee: true, owner: this, draw: null,
+      const body = g.addHazard({ shape: 'rect', x: 0, y: 0, w: 64, h: 140, warn: 0, dur: 99, dmg: 15, melee: true, rush: true, owner: this, draw: null,
         update: (h) => { h.x = this.x - 32; h.y = this.y - 150 } })
       const dist = Math.hypot(tx - fx, ty - fy) + 260
       const sp = this.P(1700, 2000)
@@ -1317,6 +1743,7 @@ class Vermilla extends Boss {
     }
     g.mirrors = []
     this.mirrors = []
+    g.mirrorDarkTarget = 0
     g.sound.play('shatter')
     g.shake(8)
     this.x = W / 2; this.y = GROUND - this.hover
@@ -1356,24 +1783,72 @@ class Vermilla extends Boss {
     this.setAnim('idle')
     yield this.P(0.6, 0.45)
   }
-  // --- 蝕の鐘: single colossal centered Eclipse Bell tolling 3 times, sending 2x3 ground seismic shockwaves!
+  // --- 蝕の鐘: cathedral dims into pitch darkness -> kaleidoscope behind the bell blazes -> colossal golden Eclipse Bell descends and tolls 3 times!
   *pillars() {
     const g = this.g
     g.skill('skillPillar')
     this.setAnim('raise')
     const sx = this.x, sy = this.y
-    const tx = W / 2, ty = GROUND - 120
+    const tx = W / 2, ty = GROUND - 108
+
+    // Summon ONE massive golden Gothic Eclipse Bell — begin darkening the cathedral BEFORE the bell drops!
+    const eb = {
+      x: W / 2, y: 218,
+      appear: 0, vanish: 0, dark: 0, kaleido: 0,
+      angle: 0, angVel: 0, targetAngle: null,
+      tollFlash: 0, vib: 0, charge: 0, beamT: 0,
+      tollCount: 0, rings: [], motes: [], t: 0,
+    }
+    g.eclipseBell = eb
+
     for (let t = 0; t < 0.42; t += g.dt) {
-      const e = easeOut(t / 0.42)
+      const u = clamp(t / 0.42, 0, 1)
+      const e = easeOut(u)
       this.x = lerp(sx, tx, e)
       this.y = lerp(sy, ty, e)
+      eb.dark = lerp(0, 0.78, e)
+      eb.kaleido = lerp(0, 0.35, e)
       yield
     }
     this.x = tx; this.y = ty
-    // Summon ONE massive central Eclipse Bell overhead
-    g.eclipseBell = { x: W / 2, y: 215, appear: 0, tollT: 0, swingDir: 1, t: 0 }
+
+    // Pre-bell blackout hush: cathedral plunges into darkness while ONLY the stained-glass kaleidoscope awakens!
     g.sound.play('charge')
-    yield 0.55
+    for (let t = 0; t < 0.34; t += g.dt) {
+      const u = clamp(t / 0.34, 0, 1)
+      const e = easeOut(u)
+      eb.dark = lerp(0.78, 0.9, e)
+      eb.kaleido = lerp(0.35, 1, e)
+      if (Math.random() < 0.7) {
+        const a = rand(0, TAU)
+        const dist = rand(65, 220)
+        eb.motes.push({
+          x: eb.x + Math.cos(a) * dist,
+          y: 205 + Math.sin(a) * dist,
+          vx: Math.cos(a) * rand(25, 80),
+          vy: Math.sin(a) * rand(25, 80) - 20,
+          life: 0.48, max: 0.48, size: rand(2.2, 4.8),
+          color: Math.random() < 0.5 ? '#ffe494' : Math.random() < 0.5 ? '#ff6ea0' : '#9eeeff',
+        })
+      }
+      yield
+    }
+    eb.dark = 0.9
+    eb.kaleido = 1
+
+    // Dramatic chain descent into the glowing kaleidoscope spotlight
+    for (let t = 0; t < 0.55; t += g.dt) {
+      const u = clamp(t / 0.55, 0, 1)
+      eb.appear = easeOut(u)
+      yield
+    }
+    eb.appear = 1
+    eb.dark = 0.9
+    eb.kaleido = 1
+    eb.vib = 0.45
+    g.shake(5.5)
+    g.camera.punch(0, 75, 0)
+    g.vfx.spawnShockRing(W / 2, 225, { r0: 36, r1: 240, dur: 0.42, primary: '#ffd166', secondary: '#ff2a55', thickness: 10 })
 
     const waveSp = this.P(540, 660)
     const spawnShockPair = (power = 1) => {
@@ -1393,48 +1868,129 @@ class Vermilla extends Boss {
       }
     }
 
+    const pushSoundWaves = (strong = true) => {
+      if (!g.eclipseBell) return
+      const mouthY = eb.y + 135
+      eb.rings.push(
+        { x: eb.x, y: mouthY, r: 45, maxR: strong ? 420 : 280, life: strong ? 0.62 : 0.44, max: strong ? 0.62 : 0.44, color: '#ffe082', lw: strong ? 6 : 4, oval: 0.36 },
+        { x: eb.x, y: mouthY, r: 28, maxR: strong ? 340 : 220, life: strong ? 0.52 : 0.36, max: strong ? 0.52 : 0.36, color: '#ff2a55', lw: strong ? 4.5 : 3, oval: 0.42 },
+      )
+      if (strong) {
+        eb.rings.push(
+          { x: eb.x, y: eb.y + 10, r: 80, maxR: 540, life: 0.56, max: 0.56, color: '#ffd166', lw: 3.2, oval: 1.0 }
+        )
+      }
+    }
+
     // 3 heavy cathedral bell tolls × 2 staggered ground shockwaves each (2×3回)
     for (let toll = 0; toll < 3; toll++) {
-      if (g.eclipseBell) {
-        g.eclipseBell.tollT = 1.0
-        g.eclipseBell.swingDir = toll % 2 === 0 ? 1 : -1
+      const swingDir = toll % 2 === 0 ? 1 : -1
+      const windupDur = 0.26
+      const startAng = eb.angle
+      const peakAng = swingDir * (0.31 + toll * 0.04)
+
+      // Windup: hoist the colossal golden bell back as crimson-gold resonance gathers inside its mouth
+      eb.targetAngle = peakAng
+      for (let t = 0; t < windupDur; t += g.dt) {
+        const u = clamp(t / windupDur, 0, 1)
+        eb.angle = lerp(startAng, peakAng, easeOut(u))
+        eb.charge = u
+        if (Math.random() < 0.75) {
+          const a = rand(0, TAU)
+          const dist = rand(120, 230)
+          eb.motes.push({
+            x: eb.x + Math.cos(a) * dist,
+            y: eb.y + 125 + Math.sin(a) * dist * 0.55,
+            vx: -Math.cos(a) * rand(180, 320),
+            vy: -Math.sin(a) * rand(120, 220),
+            life: 0.34, max: 0.34, size: rand(2.5, 5.5),
+            color: Math.random() < 0.65 ? '#ffd87a' : '#ff3a66',
+          })
+        }
+        yield
       }
+
+      // TOLL IMPACT: release the heavy pendulum with violent downward-swinging momentum!
+      eb.targetAngle = null
+      eb.angVel = -swingDir * (6.8 + toll * 0.7)
+      eb.charge = 0
+      eb.tollFlash = 1.0
+      eb.vib = 1.0
+      eb.beamT = 1.0
+      eb.tollCount = toll + 1
+      pushSoundWaves(true)
+
       // Booming bronze cathedral bell sound!
-      g.sound.play('bell', { pitch: 1 - toll * 0.03 })
+      g.sound.play('bell', { pitch: 1 - toll * 0.035 })
       g.sound.play('pillar')
-      g.shake(10)
-      g.camera.punch(0, 210, toll % 2 ? 0.018 : -0.018)
-      g.camera.addZoomPunch(0.035, 0)
-      g.vfx.spawnShockRing(W / 2, 240, { r0: 24, r1: 290, dur: 0.52, primary: '#ffd166', secondary: '#ff2a55', thickness: 14 })
-      g.vfx.spawnShockRing(W / 2, GROUND + 2, { r0: 20, r1: 265, dur: 0.44, ground: true, primary: '#ffd166', secondary: '#ff2a55', thickness: 13 })
-      // Full maneki-vfx multi-channel fractal golden-crimson lightning strike + ground scorch + after-flickers!
-      g.vfx.spawnLightningStrike(W / 2 + rand(-18, 18), 245, W / 2 + rand(-24, 24), GROUND, {
-        leaderDur: 0.03, mainDur: 0.36, dur: 1.05, width: 8.5, jitter: 0.16, branches: 5,
-        core: '#ffffff', primary: '#ffd166', secondary: '#ff2a55', ember: '#ff6030', groundImpact: true,
+      g.shake(12 + toll * 1.5)
+      g.camera.punch(0, 235, swingDir * 0.022)
+      g.camera.addZoomPunch(0.044, 0)
+      g.vfx.spawnShockRing(W / 2, 330, { r0: 34, r1: 340, dur: 0.54, primary: '#ffe082', secondary: '#ff2a55', thickness: 15 })
+      g.vfx.spawnShockRing(W / 2, GROUND + 2, { r0: 24, r1: 300, dur: 0.46, ground: true, primary: '#ffd166', secondary: '#ff2a55', thickness: 14 })
+      // Multi-channel fractal golden-crimson lightning + sonic beam impact at ground!
+      g.vfx.spawnLightningStrike(W / 2 + rand(-18, 18), 325, W / 2 + rand(-22, 22), GROUND, {
+        leaderDur: 0.02, mainDur: 0.36, dur: 1.05, width: 9.5, jitter: 0.16, branches: 5,
+        core: '#ffffff', primary: '#ffe082', secondary: '#ff2a55', ember: '#ff6030', groundImpact: true,
       })
-      g.vfx.spawnImpactFrame(W / 2, GROUND - 40, { color: '#ffd166', accent: '#ff4d7a', dim: 0.46, dur: 0.22 })
-      for (let s = 0; s < 18; s++) g.spark(W / 2 + rand(-48, 48), GROUND - 6, rand(-520, 520), rand(-360, -40), s % 2 ? '#ffd166' : '#ff4d7a', 0.45)
+      g.vfx.spawnGroundScorch(W / 2, 130, { primary: '#ffd166', secondary: '#ff2a55', ember: '#ff8040', dur: 1.4 })
+      g.vfx.spawnImpactFrame(W / 2, GROUND - 55, { color: '#ffd166', accent: '#ff4d7a', dim: 0.44, dur: 0.22 })
+      for (let s = 0; s < 24; s++) {
+        g.spark(W / 2 + rand(-56, 56), GROUND - 6, rand(-560, 560), rand(-400, -45), s % 2 ? '#ffe082' : '#ff3a66', 0.5)
+      }
+      for (let m = 0; m < 18; m++) {
+        const a = rand(0, TAU)
+        eb.motes.push({
+          x: eb.x + rand(-80, 80),
+          y: eb.y + 130 + rand(-20, 20),
+          vx: Math.cos(a) * rand(140, 420),
+          vy: Math.sin(a) * rand(80, 260) + 60,
+          life: rand(0.5, 0.95), max: 0.95, size: rand(3, 6.5),
+          color: m % 3 === 0 ? '#ffffff' : m % 2 ? '#ffd87a' : '#ff3a66',
+        })
+      }
+
       // Wave 1 of this toll
       spawnShockPair(1.0)
       yield this.P(0.36, 0.3)
-      // Wave 2 (reverberation pulse of this toll!)
+
+      // Wave 2 (reverberation pulse on the bell's heavy back-swing!)
+      eb.tollFlash = Math.max(eb.tollFlash, 0.55)
+      eb.vib = Math.max(eb.vib, 0.65)
+      eb.beamT = Math.max(eb.beamT, 0.65)
+      pushSoundWaves(false)
       g.sound.play('pillar')
-      g.shake(6)
-      g.camera.punch(0, 115, 0)
-      g.vfx.spawnShockRing(W / 2, GROUND + 2, { r0: 16, r1: 190, dur: 0.34, ground: true, primary: '#ffd166', secondary: '#d6234a', thickness: 10 })
-      g.vfx.spawnLightningStrike(W / 2, 255, W / 2 + rand(-36, 36), GROUND, {
-        leaderDur: 0.01, mainDur: 0.22, dur: 0.65, width: 5.5, jitter: 0.18, branches: 3,
+      g.shake(6.5)
+      g.camera.punch(0, 125, 0)
+      g.vfx.spawnShockRing(W / 2, GROUND + 2, { r0: 18, r1: 215, dur: 0.36, ground: true, primary: '#ffd166', secondary: '#d6234a', thickness: 11 })
+      g.vfx.spawnLightningStrike(W / 2, 330, W / 2 + rand(-34, 34), GROUND, {
+        leaderDur: 0.01, mainDur: 0.22, dur: 0.65, width: 5.8, jitter: 0.18, branches: 3,
         core: '#ffffff', primary: '#ff7096', secondary: '#d6234a', ember: '#ffd166', groundImpact: true,
       })
       spawnShockPair(0.85)
-      yield this.P(0.72, 0.56)
+      yield this.P(0.46, 0.32)
     }
 
-    g.eclipseBell = null
-    for (let t = 0; t < 0.4; t += g.dt) {
-      this.y = lerp(ty, GROUND - this.hover, easeOut(t / 0.4))
+    // Majestic ascent & golden dissolution of the Eclipse Bell while Vermilla descends and cathedral lights return
+    for (let t = 0; t < 0.42; t += g.dt) {
+      const u = clamp(t / 0.42, 0, 1)
+      eb.vanish = u
+      eb.dark = lerp(0.9, 0, u)
+      eb.kaleido = lerp(1, 0, u)
+      this.y = lerp(ty, GROUND - this.hover, easeOut(u))
+      if (Math.random() < 0.7) {
+        eb.motes.push({
+          x: eb.x + rand(-110, 110),
+          y: eb.y + rand(-80, 130),
+          vx: rand(-55, 55),
+          vy: rand(-180, -60),
+          life: 0.45, max: 0.45, size: rand(2.5, 5.5),
+          color: Math.random() < 0.7 ? '#ffe082' : '#ff4d7a',
+        })
+      }
       yield
     }
+    g.eclipseBell = null
     this.y = GROUND - this.hover
     this.setAnim('idle')
     yield 0.55
@@ -1532,7 +2088,7 @@ class Vermilla extends Boss {
     this.setAnim('idle')
     yield this.P(0.65, 0.45)
   }
-  // --- 砕けた現実: the glass ultimate
+  // --- 砕けた現実: pitch-black cathedral blackout where ONLY glowing mirrors & Vermilla's reflections shine!
   *ultimate() {
     const g = this.g
     this.ultDone++
@@ -1549,22 +2105,60 @@ class Vermilla extends Boss {
     g.sound.play('charge')
     g.sound.play('bell')
     g.cutin('vermilla', 'skillUlt', '#d6234a', 1.45)
-    g.ult = { dark: 0, crack: 0, t: 0, panels: [] }
-    // Faceted large floating mirror shards across the cathedral showing Vermilla's eyes! (Image 2 Panel 5)
+    g.ult = { dark: 0, crack: 0, converge: 0, shattered: false, t: 0, panels: [], standingMirrors: [] }
+    // 4 tall ornate gothic arched mirrors flanking the lower pitch-black cathedral (no overlap with upper shards!)
+    const mirrorSpecs = [
+      [118, GROUND - 154, 82, 148],
+      [W - 118, GROUND - 154, 82, 148],
+      [388, GROUND - 166, 76, 136],
+      [W - 388, GROUND - 166, 76, 136],
+    ]
+    for (const [mx, my, mw, mh] of mirrorSpecs) {
+      g.ult.standingMirrors.push({ x: mx, y: my, w: mw, h: mh, flash: 0, seed: Math.random() })
+    }
+    // Faceted large floating mirror shards forming a clean gothic arch across the upper pitch-black sky!
     const panelSpecs = [
-      [W * 0.5, 195, 155, 0.0],
-      [220, 230, 105, -0.18],
-      [W - 220, 230, 105, 0.16],
-      [350, 445, 92, 0.12],
-      [W - 350, 445, 92, -0.14],
-      [150, 470, 76, -0.25],
-      [W - 150, 470, 76, 0.24],
+      [W * 0.5, 186, 142, 0.0],
+      [252, 206, 94, -0.18],
+      [W - 252, 206, 94, 0.16],
+      [442, 265, 74, 0.12],
+      [W - 442, 265, 74, -0.14],
+      [108, 258, 66, -0.24],
+      [W - 108, 258, 66, 0.24],
     ]
     for (const [px, py, pr, pa] of panelSpecs) {
-      g.ult.panels.push({ x: px, y: py, r: pr, a: pa, va: rand(-0.14, 0.14), seed: Math.random() })
+      g.ult.panels.push({ x: px, y: py, r: pr, a: pa, va: rand(-0.14, 0.14), seed: Math.random(), flash: 0 })
     }
-    for (let t = 0; t < 1; t += g.dt) { g.ult.dark = t * 0.72; g.ult.crack = t; yield }
-    // reflections slash along lines
+    const pulseNearestMirrors = (tx, ty, power = 1.0) => {
+      if (!g.ult) return
+      let bestP = null, bestPD = Infinity
+      for (const pn of g.ult.panels) {
+        const d = Math.hypot(pn.x - tx, pn.y - ty)
+        if (d < bestPD) { bestPD = d; bestP = pn }
+      }
+      if (bestP) bestP.flash = Math.max(bestP.flash, power)
+      let bestM = null, bestMD = Infinity
+      for (const sm of g.ult.standingMirrors) {
+        const d = Math.hypot(sm.x - tx, sm.y - ty)
+        if (d < bestMD) { bestMD = d; bestM = sm }
+      }
+      if (bestM) bestM.flash = Math.max(bestM.flash, power * 0.9)
+    }
+
+    // Plunge the cathedral into total pitch-black darkness while Vermilla fades into the glowing mirrors!
+    for (let t = 0; t < 1.0; t += g.dt) {
+      const u = clamp(t / 1.0, 0, 1)
+      const e = easeOut(u)
+      g.ult.dark = e * 0.96
+      g.ult.crack = e
+      this.alpha = lerp(1, 0.2, e)
+      yield
+    }
+    g.ult.dark = 0.96
+    g.ult.crack = 1
+    this.alpha = 0.2
+
+    // Reflections slash along lines emerging from the glowing mirrors in the dark
     const n = this.ultDone > 1 ? 13 : 10
     for (let i = 0; i < n; i++) {
       const pl = this.player
@@ -1572,8 +2166,10 @@ class Vermilla extends Boss {
       const py = rand(GROUND - 220, GROUND - 15)
       const ang = rand(-1.2, 1.2) + (i % 3 === 0 ? Math.PI / 2 : 0)
       const L = lineThrough(px, py, ang)
+      pulseNearestMirrors(px, py, 0.72)
       g.addHazard({ shape: 'line', ...L, w: 20, warn: 0.6, dur: 0.1, dmg: 13, sound: 'zap', draw: drawSlashLine('#ffd0e0'),
         onActive: () => {
+          pulseNearestMirrors(px, py, 1.0)
           g.ghostAlong(this, L, '#ffc0d8')
           g.shards(px, py, 8, 220)
           const sx1 = px - Math.cos(ang) * 440, sy1 = py - Math.sin(ang) * 440
@@ -1584,20 +2180,37 @@ class Vermilla extends Boss {
       yield 0.17
     }
     yield 0.8
-    // final shatter: a ring closes on the player; guard or parry when it lands
+    // Final shatter: every mirror blazes & cracks as a ring closes on the player; just-guard (parry) only
     g.sound.play('warn')
     const T = 0.9
-    g.addHazard({ shape: 'screen', warn: T, dur: 0.12, dmg: 24, parry: 'none', sound: 'shatter', draw: drawUltRing(T),
+    g.addHazard({ shape: 'screen', warn: T, dur: 0.12, dmg: 24, parry: 'none', unblockable: true, sound: 'shatter', draw: drawUltRing(T),
       onActive: () => {
         g.flashScreen('#ffffff', 0.9)
         g.vfx.spawnImpactFrame(W / 2, H / 2, { color: '#ff2a55', accent: '#ffffff', dim: 0.65, dur: 0.35 })
         g.vfx.spawnLightningStrike(0, 80, W, H - 120, { leaderDur: 0.01, mainDur: 0.35, dur: 1.0, width: 8, jitter: 0.12, branches: 5, primary: '#ffd0e8', secondary: '#ff2a55', groundImpact: false })
         g.vfx.spawnLightningStrike(W, 80, 0, H - 120, { leaderDur: 0.01, mainDur: 0.35, dur: 1.0, width: 8, jitter: 0.12, branches: 5, primary: '#ffd0e8', secondary: '#8a3dff', groundImpact: false })
         g.shake(18)
-        for (let i = 0; i < 80; i++) g.shard(rand(0, W), rand(0, H), rand(-240, 240), rand(-340, 120), rand(10, 36), 1.7)
-        g.ult.shattered = true
+        if (g.ult) {
+          for (const pn of g.ult.panels) g.shards(pn.x, pn.y, 10, 280)
+          for (const sm of g.ult.standingMirrors) g.shards(sm.x, sm.y, 10, 260)
+          g.ult.shattered = true
+        }
+        for (let i = 0; i < 65; i++) g.shard(rand(0, W), rand(0, H), rand(-240, 240), rand(-340, 120), rand(10, 36), 1.7)
+        this.alpha = 1
       } })
-    yield T + 0.4
+    for (let t = 0; t < T; t += g.dt) {
+      if (g.ult) g.ult.converge = clamp(t / T, 0, 1)
+      yield
+    }
+    if (g.ult) g.ult.converge = 1
+    // Smoothly lift the pitch-black darkness after the mirrors shatter!
+    for (let t = 0; t < 0.45; t += g.dt) {
+      const u = clamp(t / 0.45, 0, 1)
+      if (g.ult) g.ult.dark = lerp(0.96, 0, easeOut(u))
+      this.alpha = lerp(this.alpha, 1, easeOut(u))
+      yield
+    }
+    this.alpha = 1
     g.ult = null
     this.intangible = false
     for (let t = 0; t < 0.6; t += g.dt) { this.y = lerp(GROUND - 260, GROUND - this.hover, easeOut(t / 0.6)); yield }
@@ -1611,8 +2224,9 @@ class Vermilla extends Boss {
     if (this.whip) {
       drawClockFace(ctx, this.x - this.dir * 20, this.y - 115, 155, this.t * 0.8 * this.dir, 0.62, '#ffd27d', '#ff2a55')
     }
-    // Subtle crimson-gold cathedral aura when casting or raising
-    if (this.anim === 'raise' || this.anim === 'cast') {
+    // Subtle crimson-gold cathedral aura when casting or raising (suppressed during ultimate blackout so only mirrors shine)
+    const ultBlackout = !!(this.g.ult && !this.g.ult.shattered && this.g.ult.dark > 0.4)
+    if (!ultBlackout && (this.anim === 'raise' || this.anim === 'cast')) {
       ctx.save()
       ctx.globalCompositeOperation = 'lighter'
       glow(ctx, this.x, this.y - 110, 120 + Math.sin(this.t * 10) * 10, '#ff2a55', 0.32)
@@ -1820,11 +2434,6 @@ function drawRisingSlash(h, ctx) {
   drawRazorCut(ctx, x1, y1, x2, y2, 34 * a + 8, a, '#c060ff', '#5a18cc')
   drawAnamorphicGleam(ctx, (x1 + x2) / 2, (y1 + y2) / 2, 62 * a, '#7fe8ff', '#9b30ff', a, -0.45)
 }
-// Glowing crimson spider lily bullet (Image 1 middle-left!)
-function drawPetalBullet(h, ctx) {
-  h.rot += 0.08
-  drawSpiderLily(ctx, h.x, h.y, 13, h.rot, 0.96)
-}
 // Ornate crimson gothic rose bullet
 function drawRoseBullet(h, ctx) {
   h.rot = (h.rot || 0) + 0.06
@@ -1981,6 +2590,454 @@ function drawUltRing(T) {
 }
 
 // =====================================================================
+// Zangetsu (斬月) — Colossal Half-Screen Crescent Sword & Moon Rain Drawers
+// =====================================================================
+// Draw a giant luminous moon crescent centered at (0, 0) with horizontal span `spanW` and height `spanH`, facing +X
+function drawColossalCrescent(ctx, spanW, spanH, t, palette = {}) {
+  const {
+    primary = '#7fe8ff',
+    secondary = '#8a3dff',
+    core = '#ffffff',
+    dark = '#09041c',
+  } = palette
+  const rx = spanW * 0.5
+  const ry = spanH * 0.52
+
+  const crescentShape = (sx, sy, innerShift) => {
+    ctx.beginPath()
+    // Outer sweeping crescent arc (leading edge on +X, sweeping back toward -X)
+    ctx.moveTo(-rx * sx, -ry * sy)
+    ctx.bezierCurveTo(
+      rx * 0.32 * sx, -ry * 1.06 * sy,
+      rx * 1.06 * sx, -ry * 0.56 * sy,
+      rx * sx, 0
+    )
+    ctx.bezierCurveTo(
+      rx * 1.06 * sx, ry * 0.56 * sy,
+      rx * 0.32 * sx, ry * 1.06 * sy,
+      -rx * sx, ry * sy
+    )
+    // Concave inner moon hollow
+    ctx.bezierCurveTo(
+      rx * (0.04 + innerShift) * sx, ry * 0.66 * sy,
+      rx * (0.44 + innerShift) * sx, ry * 0.34 * sy,
+      rx * (0.42 + innerShift) * sx, 0
+    )
+    ctx.bezierCurveTo(
+      rx * (0.44 + innerShift) * sx, -ry * 0.34 * sy,
+      rx * (0.04 + innerShift) * sx, -ry * 0.66 * sy,
+      -rx * sx, -ry * sy
+    )
+    ctx.closePath()
+  }
+
+  ctx.save()
+  // Soft atmospheric moon halo
+  ctx.globalCompositeOperation = 'lighter'
+  glow(ctx, rx * 0.25, 0, Math.max(rx, ry) * 1.08, secondary, 0.52)
+  glow(ctx, rx * 0.55, 0, Math.max(rx * 0.72, ry * 0.9), primary, 0.68)
+
+  // Outer violet-cyan energy wake
+  ctx.fillStyle = secondary
+  ctx.globalAlpha = 0.68
+  crescentShape(1.06, 1.08, -0.14)
+  ctx.fill()
+
+  // Dark eclipse core backing for sharp anime contrast against night sky
+  ctx.globalCompositeOperation = 'source-over'
+  ctx.fillStyle = dark
+  ctx.globalAlpha = 0.88
+  crescentShape(0.96, 0.92, -0.02)
+  ctx.fill()
+
+  // Main luminous lunar crescent blade body
+  ctx.globalCompositeOperation = 'lighter'
+  const g = ctx.createLinearGradient(-rx, 0, rx, 0)
+  g.addColorStop(0, 'rgba(138,61,255,0.22)')
+  g.addColorStop(0.42, primary)
+  g.addColorStop(0.84, '#e6fbff')
+  g.addColorStop(1, core)
+  ctx.fillStyle = g
+  ctx.globalAlpha = 0.95
+  crescentShape(1.0, 1.0, 0.04)
+  ctx.fill()
+
+  // Blinding hot-white razor leading edge
+  ctx.strokeStyle = core
+  ctx.lineWidth = 4.2
+  ctx.globalAlpha = 0.96
+  ctx.beginPath()
+  ctx.moveTo(-rx * 0.72, -ry * 0.9)
+  ctx.bezierCurveTo(rx * 0.36, -ry * 1.03, rx * 1.05, -ry * 0.54, rx, 0)
+  ctx.bezierCurveTo(rx * 1.05, ry * 0.54, rx * 0.36, ry * 1.03, -rx * 0.72, ry * 0.9)
+  ctx.stroke()
+
+  // Crackling fractal lightning crawling across the massive crescent edge
+  const step = Math.floor(t * 26)
+  const b1 = buildFractalBolt(-rx * 0.35, -ry * 0.75, rx * 0.95, 0, {
+    detail: 4, jitter: 0.16, roughness: 0.6, branches: 2, branchLength: 0.28, seed: step * 19 + 3,
+  })
+  const b2 = buildFractalBolt(rx * 0.95, 0, -rx * 0.35, ry * 0.75, {
+    detail: 4, jitter: 0.16, roughness: 0.6, branches: 2, branchLength: 0.28, seed: step * 29 + 11,
+  })
+  drawFractalBolt(ctx, b1, { core, primary, secondary, width: 3.0, alpha: 0.9 })
+  drawFractalBolt(ctx, b2, { core, primary, secondary, width: 3.0, alpha: 0.9 })
+
+  // Leading-tip anamorphic star glint
+  drawAnamorphicGleam(ctx, rx * 0.96, 0, 56, primary, secondary, 0.92, 0)
+  ctx.restore()
+}
+
+// Telegraph danger band for Zangetsu low (jump over) / high (dash under) sweeps
+function drawZangetsuWarn(h, ctx) {
+  const k = clamp(h.t / Math.max(0.01, h.warn), 0, 1)
+  if (k >= 1) return
+  const isLow = h.band === 'low'
+  const col = isLow ? '#7fe8ff' : '#d084ff'
+  const edgeCol = isLow ? '#bff6ff' : '#ff6ba8'
+  const pulse = 0.75 + 0.25 * Math.sin(h.t * 42)
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+
+  // Soft vertical gradient showing the exact sweep danger zone
+  const gr = ctx.createLinearGradient(0, h.y, 0, h.y + h.h)
+  gr.addColorStop(0, isLow ? `rgba(127,232,255,${(0.08 + k * 0.2) * pulse})` : `rgba(192,96,255,${(0.06 + k * 0.15) * pulse})`)
+  gr.addColorStop(0.5, isLow ? `rgba(138,61,255,${(0.05 + k * 0.14) * pulse})` : `rgba(214,35,106,${(0.07 + k * 0.16) * pulse})`)
+  gr.addColorStop(1, isLow ? `rgba(127,232,255,${(0.12 + k * 0.22) * pulse})` : `rgba(255,107,168,${(0.14 + k * 0.26) * pulse})`)
+  ctx.fillStyle = gr
+  ctx.fillRect(h.x, h.y, h.w, h.h)
+
+  // Converging anime sightlines along the key clearance boundary!
+  // Low sweep: top edge (jump above this line); High sweep: bottom edge (dash below this line!)
+  drawSightline(ctx, h.x, h.y, h.x + h.w, h.y, k, col, h.t)
+  drawSightline(ctx, h.x, h.y + h.h, h.x + h.w, h.y + h.h, k, edgeCol, h.t + 0.2)
+
+  // Sweeping directional chevrons indicating blade direction
+  const d = h.sweepDir || 1
+  const midY = h.y + h.h * 0.5
+  ctx.strokeStyle = col
+  ctx.lineWidth = 2.6
+  for (let i = 0; i < 6; i++) {
+    const u = ((h.t * 1.9 + i / 6) % 1)
+    const cx = d > 0 ? lerp(h.x + 40, h.x + h.w - 40, u) : lerp(h.x + h.w - 40, h.x + 40, u)
+    const a = Math.sin(u * Math.PI) * (0.35 + k * 0.55)
+    ctx.globalAlpha = a
+    ctx.beginPath()
+    ctx.moveTo(cx - d * 24, midY - 26)
+    ctx.lineTo(cx + d * 14, midY)
+    ctx.lineTo(cx - d * 24, midY + 26)
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+// Active colossal half-screen crescent wave sweeping across the arena
+function drawZangetsuSweep(h, ctx) {
+  const isLow = h.band === 'low'
+  const d = h.sweepDir || 1
+  const a = h.prog > 0.8 ? clamp((1 - h.prog) / 0.2, 0, 1) : 1
+  ctx.save()
+  ctx.globalAlpha = a
+  ctx.translate(h.cx, h.cy)
+  ctx.scale(d, 1)
+  drawColossalCrescent(ctx, h.bladeW, h.bladeH, h.t, isLow
+    ? { primary: '#7fe8ff', secondary: '#7a3dff', core: '#ffffff', dark: '#08051c' }
+    : { primary: '#d49eff', secondary: '#b028ff', core: '#ffffff', dark: '#140420' }
+  )
+  ctx.restore()
+}
+
+// Telegraph for Zangetsu 2nd strike: colossal diagonal overhead cleave from screen edge (only the opposite map edge is safe!)
+function drawZangetsuArcWarn(h, ctx) {
+  const k = clamp(h.t / Math.max(0.01, h.warn), 0, 1)
+  if (k >= 1) return
+  const { cx, cy, r, arcDir, startAng, endAng } = h
+  const d = arcDir || 1
+  const aMin = h.aMin ?? Math.min(startAng, endAng)
+  const aMax = h.aMax ?? Math.max(startAng, endAng)
+  const pulse = 0.78 + 0.22 * Math.sin(h.t * 40)
+  // Exact ground intersection where the danger arc ends and the sole opposite-edge safe zone begins
+  const gxSpan = Math.sqrt(Math.max(0, r * r - (GROUND - cy) ** 2))
+  const borderX = d > 0 ? cx + gxSpan : cx - gxSpan
+
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+
+  // Clip strictly to the arena above the shrine floor
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(0, 0, W, GROUND + 8)
+  ctx.clip()
+
+  // Radial crimson-violet danger zone filling from Shigure's edge out to the exact cleave arc r
+  const rg = ctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r)
+  rg.addColorStop(0, `rgba(138,48,255,${(0.08 + k * 0.12) * pulse})`)
+  rg.addColorStop(0.62, `rgba(195,48,210,${(0.10 + k * 0.16) * pulse})`)
+  rg.addColorStop(0.90, `rgba(255,54,116,${(0.18 + k * 0.26) * pulse})`)
+  rg.addColorStop(1, `rgba(255,148,192,${(0.28 + k * 0.34) * pulse})`)
+  ctx.fillStyle = rg
+  ctx.beginPath()
+  ctx.moveTo(cx, cy)
+  ctx.arc(cx, cy, r, aMin, aMax)
+  ctx.closePath()
+  ctx.fill()
+
+  // Sweeping diagonal timing ray descending from overhead toward the floor so the cleave timing reads accurately!
+  const sweepAng = lerp(startAng, endAng, Math.pow(k, 1.35))
+  const rayX = cx + Math.cos(sweepAng) * r
+  const rayY = cy + Math.sin(sweepAng) * r
+  drawSightline(ctx, cx, cy, rayX, rayY, k, '#ff8cc2', h.t)
+
+  // Expanding concentric inner wave converging to the exact safe-zone boundary r
+  const innerR = lerp(r * 0.22, r, easeOut(k))
+  ctx.strokeStyle = `rgba(255,180,224,${0.28 + k * 0.48})`
+  ctx.lineWidth = 2.2 + k * 2.2
+  ctx.beginPath()
+  ctx.arc(cx, cy, innerR, aMin, aMax)
+  ctx.stroke()
+
+  // Razor-crisp outer arc boundary (unblockable crimson-violet telegraph separating danger from the far-edge safe zone!)
+  ctx.strokeStyle = '#ff3a72'
+  ctx.lineWidth = 8 + k * 6
+  ctx.globalAlpha = (0.36 + k * 0.5) * pulse
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, aMin, aMax)
+  ctx.stroke()
+
+  ctx.strokeStyle = k > 0.72 ? '#fff2fa' : '#e6b4ff'
+  ctx.lineWidth = 2.8 + k * 2.0
+  ctx.globalAlpha = 0.8 + k * 0.2
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, aMin, aMax)
+  ctx.stroke()
+
+  // Dashed outer edge halo marking exact safe-zone clearance on the opposite map edge
+  ctx.strokeStyle = 'rgba(255,214,120,0.72)'
+  ctx.lineWidth = 1.8
+  ctx.setLineDash([12, 12])
+  ctx.beginPath()
+  ctx.arc(cx, cy, r + 7, aMin, aMax)
+  ctx.stroke()
+  ctx.setLineDash([])
+
+  // Downward-sweeping diagonal chevrons arcing from overhead down to the ground!
+  const skyAng = d > 0 ? -Math.asin(clamp(cy / r, 0, 0.98)) : -Math.PI + Math.asin(clamp(cy / r, 0, 0.98))
+  const floorAng = d > 0 ? -0.05 : -Math.PI + 0.05
+  ctx.strokeStyle = '#f2ccff'
+  ctx.lineWidth = 2.8
+  for (let i = 0; i < 6; i++) {
+    const u = ((h.t * 1.65 + i / 6) % 1)
+    const ang = lerp(skyAng, floorAng, u)
+    const rr = r * (0.76 + (i % 2) * 0.14)
+    const px = cx + Math.cos(ang) * rr
+    const py = cy + Math.sin(ang) * rr
+    const tang = ang + (d > 0 ? Math.PI * 0.5 : -Math.PI * 0.5)
+    ctx.save()
+    ctx.translate(px, py)
+    ctx.rotate(tang)
+    ctx.globalAlpha = Math.sin(u * Math.PI) * (0.4 + k * 0.56)
+    ctx.beginPath()
+    ctx.moveTo(-18, -22)
+    ctx.lineTo(16, 0)
+    ctx.lineTo(-18, 22)
+    ctx.stroke()
+    ctx.restore()
+  }
+  ctx.restore()
+
+  // Ground boundary pillar at the exact opposite-edge cutoff so the sole safe zone is unmistakable!
+  glow(ctx, borderX, GROUND - 4, 56, '#ff3a72', 0.5 + k * 0.42)
+  ctx.strokeStyle = k > 0.7 ? '#ffffff' : '#ff70a6'
+  ctx.lineWidth = 3.6
+  ctx.globalAlpha = 0.75 + k * 0.25
+  ctx.beginPath()
+  ctx.moveTo(borderX, GROUND + 8)
+  ctx.lineTo(borderX, GROUND - 84 - k * 28)
+  ctx.stroke()
+
+  // Subtle floor warning stripe inside the danger zone stopping right at borderX
+  const edgeStartX = d > 0 ? LEFT : RIGHT
+  const flGrad = ctx.createLinearGradient(edgeStartX, GROUND, borderX, GROUND)
+  flGrad.addColorStop(0, `rgba(182,60,255,${0.18 + k * 0.22})`)
+  flGrad.addColorStop(0.85, `rgba(255,58,114,${0.32 + k * 0.34})`)
+  flGrad.addColorStop(1, `rgba(255,214,120,${0.48 + k * 0.38})`)
+  ctx.fillStyle = flGrad
+  ctx.fillRect(Math.min(edgeStartX, borderX), GROUND - 4, Math.abs(borderX - edgeStartX), 8)
+
+  ctx.restore()
+}
+
+// Active Zangetsu 2nd strike: colossal crescent blade cleaving diagonally down from the arena edge!
+function drawZangetsuArcSweep(h, ctx) {
+  const { cx, cy, r, arcDir, startAng, headAng, prog } = h
+  const d = arcDir || 1
+  const aMin = h.aMin ?? (-Math.PI - 0.12)
+  const aMax = h.aMax ?? 0.12
+  const fade = prog > 0.78 ? clamp((1 - prog) / 0.22, 0, 1) : 1
+  const trailSpan = Math.min(Math.abs(headAng - startAng), 1.35)
+  const trailTail = headAng - d * trailSpan
+  const aLo = Math.min(headAng, trailTail)
+  const aHi = Math.max(headAng, trailTail)
+
+  ctx.save()
+  ctx.globalAlpha = fade
+  // Clip cleanly at the arena floor
+  ctx.beginPath()
+  ctx.rect(0, 0, W, GROUND + 12)
+  ctx.clip()
+
+  // Subtle fading reference ring along the exact outer cleave arc r so the safe edge stays crystal clear
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  ctx.strokeStyle = 'rgba(255,95,155,0.34)'
+  ctx.lineWidth = 2.6
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, aMin, aMax)
+  ctx.stroke()
+  ctx.restore()
+
+  // 1. Tapering anime smear ribbon: wide blazing crescent falling from overhead, tapering sharply to the trailing tip!
+  const steps = 28
+  const buildTaperedArcPath = (outerScale, innerBase, spanFrac = 1) => {
+    const span = trailSpan * spanFrac
+    ctx.beginPath()
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps // 0 = tail, 1 = head
+      const ang = headAng - d * span * (1 - u)
+      const rr = r * outerScale * (0.95 + 0.05 * Math.sin(u * Math.PI * 0.5))
+      const px = cx + Math.cos(ang) * rr
+      const py = cy + Math.sin(ang) * rr
+      if (i === 0) ctx.moveTo(px, py)
+      else ctx.lineTo(px, py)
+    }
+    for (let i = steps; i >= 0; i--) {
+      const u = i / steps
+      const ang = headAng - d * span * (1 - u)
+      const thick = Math.pow(u, 0.7) * (1 - innerBase)
+      const rr = r * (outerScale - thick)
+      const px = cx + Math.cos(ang) * rr
+      const py = cy + Math.sin(ang) * rr
+      ctx.lineTo(px, py)
+    }
+    ctx.closePath()
+  }
+
+  // Dark eclipse backing inside the tapered smear for sharp anime contrast
+  ctx.fillStyle = 'rgba(12,3,26,0.78)'
+  buildTaperedArcPath(0.988, 0.22, 0.94)
+  ctx.fill()
+
+  // 2. Luminous multi-layered crimson-violet sweeping crescent smear
+  ctx.globalCompositeOperation = 'lighter'
+  const rg = ctx.createRadialGradient(cx, cy, r * 0.12, cx, cy, r * 1.03)
+  rg.addColorStop(0, 'rgba(138,61,255,0.16)')
+  rg.addColorStop(0.45, 'rgba(182,64,255,0.54)')
+  rg.addColorStop(0.84, 'rgba(255,75,148,0.86)')
+  rg.addColorStop(0.96, '#ffe6ff')
+  rg.addColorStop(1, '#ffffff')
+  ctx.fillStyle = rg
+  buildTaperedArcPath(1.0, 0.14, 1.0)
+  ctx.fill()
+
+  // Hot white-pink core inner crescent near the leading blade
+  ctx.fillStyle = 'rgba(255,235,250,0.9)'
+  buildTaperedArcPath(0.996, 0.62, 0.44)
+  ctx.fill()
+
+  // 3. Blinding outer razor arc edge matching exact hitbox radius r!
+  ctx.strokeStyle = '#ff4a88'
+  ctx.lineWidth = 15
+  ctx.globalAlpha = fade * 0.66
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, aLo, aHi)
+  ctx.stroke()
+
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineWidth = 5.0
+  ctx.globalAlpha = fade * 0.98
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, aLo, aHi)
+  ctx.stroke()
+
+  // 4. Curved razor-sharp leading crescent blade profile extending diagonally from Shigure's hands to tip!
+  const tipX = cx + Math.cos(headAng) * r
+  const tipY = cy + Math.sin(headAng) * r
+  const hiltAng = headAng - d * 0.08
+  const ctrlAng = headAng + d * 0.05
+  const midX = cx + Math.cos(headAng) * (r * 0.56)
+  const midY = cy + Math.sin(headAng) * (r * 0.56)
+  ctx.strokeStyle = '#e6b4ff'
+  ctx.lineWidth = 16
+  ctx.globalAlpha = fade * 0.45
+  ctx.beginPath()
+  ctx.moveTo(cx + Math.cos(hiltAng) * (r * 0.1), cy + Math.sin(hiltAng) * (r * 0.1))
+  ctx.quadraticCurveTo(
+    cx + Math.cos(ctrlAng) * (r * 0.58), cy + Math.sin(ctrlAng) * (r * 0.58),
+    tipX, tipY
+  )
+  ctx.stroke()
+
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineWidth = 6.0
+  ctx.globalAlpha = fade * 0.98
+  ctx.beginPath()
+  ctx.moveTo(cx + Math.cos(hiltAng) * (r * 0.1), cy + Math.sin(hiltAng) * (r * 0.1))
+  ctx.quadraticCurveTo(
+    cx + Math.cos(ctrlAng) * (r * 0.58), cy + Math.sin(ctrlAng) * (r * 0.58),
+    tipX, tipY
+  )
+  ctx.stroke()
+
+  // Crackling fractal lightning crawling along the giant falling arc and blade edge!
+  const step = Math.floor(h.t * 30)
+  const midArcAng = (aLo + aHi) * 0.5
+  const b1 = buildFractalBolt(
+    cx + Math.cos(trailTail) * (r * 0.92), cy + Math.sin(trailTail) * (r * 0.92),
+    cx + Math.cos(midArcAng) * (r * 0.96), cy + Math.sin(midArcAng) * (r * 0.96),
+    { detail: 4, jitter: 0.15, roughness: 0.6, branches: 2, branchLength: 0.25, seed: step * 17 + 5 }
+  )
+  const b2 = buildFractalBolt(
+    cx + Math.cos(midArcAng) * (r * 0.96), cy + Math.sin(midArcAng) * (r * 0.96),
+    tipX, tipY,
+    { detail: 4, jitter: 0.15, roughness: 0.6, branches: 2, branchLength: 0.25, seed: step * 23 + 9 }
+  )
+  const b3 = buildFractalBolt(
+    cx + Math.cos(headAng) * (r * 0.22), cy + Math.sin(headAng) * (r * 0.22),
+    tipX, tipY,
+    { detail: 4, jitter: 0.12, roughness: 0.6, branches: 2, branchLength: 0.22, seed: step * 31 + 13 }
+  )
+  drawFractalBolt(ctx, b1, { core: '#ffffff', primary: '#e2a6ff', secondary: '#ff3a72', width: 3.2, alpha: fade * 0.88 })
+  drawFractalBolt(ctx, b2, { core: '#ffffff', primary: '#e2a6ff', secondary: '#ff3a72', width: 3.6, alpha: fade * 0.95 })
+  drawFractalBolt(ctx, b3, { core: '#ffffff', primary: '#bff6ff', secondary: '#c060ff', width: 3.4, alpha: fade * 0.9 })
+
+  // Blinding star gleam at the leading blade tip and mid-blade glow
+  glow(ctx, midX, midY, 150, '#d084ff', 0.44 * fade)
+  glow(ctx, tipX, tipY, 110, '#ff5a92', 0.68 * fade)
+  drawAnamorphicGleam(ctx, tipX, tipY, 72, '#ffffff', '#ff3a72', fade * 0.96, headAng)
+  ctx.restore()
+}
+
+// Telegraph & impact flash for lightning bolts raining from the shattered moon
+function drawMoonBoltWarn(h, ctx) {
+  if (h.t < h.warn) {
+    const k = clamp(h.t / Math.max(0.01, h.warn), 0, 1)
+    drawSightline(ctx, h.skyX, -10, h.lx, GROUND, k, '#7fe8ff', h.t)
+    ctx.save()
+    ctx.globalCompositeOperation = 'lighter'
+    ctx.translate(h.lx, GROUND + 2)
+    ctx.scale(1, 0.28)
+    ctx.strokeStyle = '#7fe8ff'
+    ctx.lineWidth = 2.5 + k * 2
+    ctx.globalAlpha = 0.35 + k * 0.6
+    ctx.beginPath(); ctx.arc(0, 0, lerp(58, 18, easeOut(k)), 0, TAU); ctx.stroke()
+    ctx.restore()
+  } else {
+    const k = clamp(1 - (h.t - h.warn) / Math.max(0.01, h.dur), 0, 1)
+    drawRazorCut(ctx, h.skyX, -10, h.lx, GROUND, 30 * k + 6, k, '#bff6ff', '#8a3dff')
+  }
+}
+
+// =====================================================================
 // Game
 // =====================================================================
 export class Game {
@@ -2016,8 +3073,11 @@ export class Game {
     this.afterimages = []
     this.texts = []
     this.mirrors = []
+    this.mirrorDark = 0
+    this.mirrorDarkTarget = 0
     this.magicCircle = null
     this.eclipseBell = null
+    this.zangetsu = null
     this.ult = null
     this.vfx.clear()
     this.camera.reset()
@@ -2067,8 +3127,11 @@ export class Game {
     this.afterimages = []
     this.texts = []
     this.mirrors = []
+    this.mirrorDark = 0
+    this.mirrorDarkTarget = 0
     this.magicCircle = null
     this.eclipseBell = null
+    this.zangetsu = null
     this.ult = null
     this.vfx.clear()
     this.camera.reset()
@@ -2113,10 +3176,11 @@ export class Game {
     const pose = basePose()
     Object.assign(pose, { sprite: 'dash', scaleX: 1.1, scaleY: 0.94, aura: 0.9, auraColor: last ? '#ff4a88' : '#7fe8ff' })
     cl.pose = pose
-    this.addHazard({ shape: 'line', x1: sx, y1: sy - 50, x2: sx + Math.cos(ang) * dist, y2: sy - 50 + Math.sin(ang) * dist, w: 3, warn, dur: 0, draw: drawWarnLine(last ? '#ffb7d0' : '#7fe8ff') })
+    this.addHazard({ shape: 'line', x1: sx, y1: sy - 50, x2: sx + Math.cos(ang) * dist, y2: sy - 50 + Math.sin(ang) * dist, w: 3, warn, dur: 0, owner: boss, draw: drawWarnLine(last ? '#ffb7d0' : '#7fe8ff') })
     let traveled = 0
     let mileIdx = 0
-    this.addHazard({ shape: 'rect', x: sx - 34, y: sy - 126, w: 68, h: 122, warn, dur: 5, dmg: 15, melee: false, parry: 'destroy',
+    this.addHazard({ shape: 'rect', x: sx - 34, y: sy - 126, w: 68, h: 122, warn, dur: 5, dmg: 15, melee: true, rush: true, owner: boss, parry: 'destroy',
+      getStunPos: () => ({ x: cl.x, y: cl.y }),
       update: (h, dt) => {
         cl.t += dt
         if (h.t < h.warn) return
@@ -2353,14 +3417,14 @@ export class Game {
   hurtPlayer(h) {
     const p = this.player
     if (p.dead || h.harmless) return
-    if (p.iframes > 0 || p.dashIF > 0) return
+    if (p.iframes > 0 || p.parryIframes > 0 || p.dashIF > 0) return
     h.hitDone = true
-    const src = h.shape === 'line' ? { x: (h.x1 + h.x2) / 2 } : h.shape === 'circle' ? { x: h.x } : h.shape === 'rect' ? { x: h.x + h.w / 2 } : { x: W / 2 }
+    const src = h.shape === 'line' ? { x: (h.x1 + h.x2) / 2 } : h.shape === 'circle' ? { x: h.x } : h.shape === 'arc' ? { x: h.cx } : h.shape === 'rect' ? { x: h.x + h.w / 2 } : { x: W / 2 }
     const from = h.owner ? h.owner.x : src.x
     const pushDir = p.x >= from ? 1 : -1
-    if (p.guarding && p.parryT > 0) return this.parry(h)
-    if (p.parryShield > 0) return this.shieldBlock(h, pushDir)
-    if (p.guarding) {
+    if (p.canParry(h)) return this.parry(h)
+    if (p.parryShield > 0 && !h.unblockable) return this.shieldBlock(h, pushDir)
+    if (p.guarding && !h.unblockable) {
       // Fair Guard Damage Cap: strictly cap chip damage <= 3 per hit, and cut consecutive multi-hit barrage chip to 0!
       const GUARD_DMG_CAP = 3
       const rawChip = Math.min(GUARD_DMG_CAP, Math.max(1, Math.round(h.dmg * 0.1)))
@@ -2392,6 +3456,17 @@ export class Game {
       if (h.proj) h.dead = true
       if (p.hp <= 0) this.killPlayer()
       return
+    }
+    const guardBroken = !!h.unblockable && (p.guarding || p.parryShield > 0)
+    if (guardBroken) {
+      p.guarding = false
+      p.parryAge = 99
+      p.parryT = 0
+      p.parryShield = 0
+      p.parryIframes = 0
+      this.sound.play('glass')
+      this.shards(p.x + p.dir * 20, p.y - 68, 12, 260)
+      this.text(p.x, p.y - 150, this.env.t('guardBreakTxt'), '#ffd166', 22, 0.85, { vx: 0, vy: -120, g: 160, pop: 1.65, crit: true })
     }
     p.hp -= h.dmg
     p.hpHold = 0.32
@@ -2426,7 +3501,7 @@ export class Game {
   // after a parry: the crimson shield blocks every hit with no damage and no knockback
   shieldBlock(h, pushDir) {
     const p = this.player
-    p.iframes = 0.12
+    p.parryIframes = 0.12
     if (h.proj) h.dead = true
     const gx = p.x + pushDir * -26, gy = p.y - 68
     this.vfx.spawnGuardBlock(gx, gy, -pushDir, true)
@@ -2440,8 +3515,9 @@ export class Game {
     const p = this.player
     this.stats.parries++
     p.parryShield = PARRY_SHIELD
-    p.iframes = 0.45
+    p.parryIframes = 0.45
     p.parryT = 0
+    p.parryAge = 99
     p.parryCue = 0
     p.guardComboT = 0.55
     p.hp = Math.min(p.maxHp, p.hp + 3)
@@ -2467,9 +3543,20 @@ export class Game {
     for (let i = 0; i < 24; i++) this.spark(x, y, rand(-680, 680), rand(-640, 320), i % 3 ? '#ffd166' : '#ffffff', 0.45)
     this.text(p.x, p.y - 126, this.env.t('parry'), '#ffd166', 36, 0.95, { vx: 0, vy: -120, g: 130, pop: 2.0, crit: true })
     const b = this.boss
-    if (h.melee && b && !b.dead) {
-      b.staggerFor(1.1)
-      b.kickRecoil(p.dir * 260, -70, p.dir * 0.28, 0.8, 1.18)
+    if ((h.melee || h.rush) && b && !b.dead) {
+      if (h.rush) {
+        const pos = h.getStunPos ? h.getStunPos() : { x: b.x, y: b.y }
+        b.staggerFor(1.0, { inPlace: true, x: pos.x, y: pos.y })
+        b.kickRecoil(p.dir * 130, -35, p.dir * 0.24, 0.82, 1.16)
+        this.sound.play('bigHit')
+        this.vfx.spawnShockRing(b.x, b.y - 76, { r0: 14, r1: 145, dur: 0.36, primary: '#ffd166', secondary: '#ff2a55', thickness: 11 })
+        if (b instanceof Shigure) this.sakuraBurst(b.x, b.y - 70, 22)
+        else this.shards(b.x, b.y - 80, 18, 280)
+        this.text(b.x, b.y - b.spec.renderH - 12, this.env.t('stunTxt'), '#ffd166', 28, 1.05, { vx: 0, vy: -85, g: 80, pop: 1.8, crit: true })
+      } else {
+        b.staggerFor(0.65)
+        b.kickRecoil(p.dir * 260, -70, p.dir * 0.28, 0.8, 1.18)
+      }
       b.trail = 0
       for (const hz of this.hazards) if (hz.owner === b) hz.dead = true
     }
@@ -2507,7 +3594,8 @@ export class Game {
     this.flashScreen('#ffffff', 0.8)
     this.sound.stopMusic(0.8)
     this.sound.play('bossDown')
-    if (b instanceof Vermilla) { this.mirrors = []; this.ult = null; this.magicCircle = null; this.eclipseBell = null; this.sound.play('shatter') }
+    if (b instanceof Vermilla) { this.mirrors = []; this.mirrorDark = 0; this.mirrorDarkTarget = 0; this.ult = null; this.magicCircle = null; this.eclipseBell = null; this.sound.play('shatter') }
+    this.zangetsu = null
     for (const h of this.hazards) h.dead = true
     b.whip = null
     for (let i = 0; i < 50; i++) {
@@ -2518,7 +3606,7 @@ export class Game {
 
   // ---------- update ----------
   update(rawDt, inp) {
-    const wideSpectacle = !!(this.ult || this.eclipseBell || this.magicCircle || (this.boss && this.boss.anim === 'air'))
+    const wideSpectacle = !!(this.ult || this.eclipseBell || this.magicCircle || this.zangetsu || (this.boss && this.boss.anim === 'air'))
     this.camera.update(rawDt, rawDt, {
       player: this.player,
       boss: this.boss,
@@ -2582,7 +3670,7 @@ export class Game {
 
     // hazards
     const box = p.box()
-    const canCue = !p.dead && p.iframes <= 0 && p.dashIF <= 0 && this.mode !== 'practice'
+    const canCue = !p.dead && p.iframes <= 0 && p.parryIframes <= 0 && p.dashIF <= 0 && this.mode !== 'practice'
     for (const h of this.hazards) {
       const prevX = h.x, prevY = h.y
       h.t += dt
@@ -2632,7 +3720,7 @@ export class Game {
         continue
       }
       // Predictive Just-Guard cue: flash Noctia red ~0.22s right before impact!
-      if (canCue && !h._cued && h.dmg > 0 && !h.hitDone && !h.harmless) {
+      if (canCue && !h._cued && h.dmg > 0 && !h.hitDone && !h.harmless && !h.unparryable) {
         let imminent = false
         if (!activeNow) {
           const rem = h.warn - h.t
@@ -2640,17 +3728,34 @@ export class Game {
             if (h.shape === 'screen') imminent = true
             else if (h.shape === 'line') imminent = lineRect(h.x1, h.y1, h.x2, h.y2, h.w + 22, box)
             else if (h.shape === 'rect' && h.sx == null) imminent = rectRect(h, box)
+            else if (h.shape === 'arc') imminent = arcRect(h.cx, h.cy, h.r, h.a0, h.a1, box)
           }
         } else if (dt > 0.0001 && !hazardHits(h, box)) {
-          const mvx = h.vx || (prevX != null && h.x != null ? (h.x - prevX) / dt : 0)
-          const mvy = h.vy || (prevY != null && h.y != null ? (h.y - prevY) / dt : 0)
-          if (Math.hypot(mvx, mvy) > 60) {
+          if (h.shape === 'arc' && h.startAng != null && h.endAng != null && h.dur > 0) {
+            const angSp = (h.endAng - h.startAng) / h.dur
+            const span = h.bladeSpan || 0.62
+            const dir = h.arcDir || 1
+            const aMin = h.aMin ?? (-Math.PI - 0.12)
+            const aMax = h.aMax ?? 0.12
             for (const lt of [0.06, 0.12, 0.18, 0.23]) {
               const pBox = { x: box.x + p.vx * lt * 0.4, y: box.y + p.vy * lt * 0.4, w: box.w, h: box.h }
-              if (h.shape === 'circle') {
-                if (circleRect(h.x + mvx * lt, h.y + mvy * lt, h.r + 4, pBox)) { imminent = true; break }
-              } else if (h.shape === 'rect') {
-                if (rectRect({ x: h.x + mvx * lt, y: h.y + mvy * lt, w: h.w, h: h.h }, pBox)) { imminent = true; break }
+              const fh = (h.headAng ?? h.startAng) + angSp * lt
+              const ft = fh - dir * span
+              const fa0 = clamp(Math.min(fh, ft), aMin, aMax)
+              const fa1 = clamp(Math.max(fh, ft), aMin, aMax)
+              if (arcRect(h.cx, h.cy, h.r, fa0, fa1, pBox)) { imminent = true; break }
+            }
+          } else {
+            const mvx = h.vx || (prevX != null && h.x != null ? (h.x - prevX) / dt : 0)
+            const mvy = h.vy || (prevY != null && h.y != null ? (h.y - prevY) / dt : 0)
+            if (Math.hypot(mvx, mvy) > 60) {
+              for (const lt of [0.06, 0.12, 0.18, 0.23]) {
+                const pBox = { x: box.x + p.vx * lt * 0.4, y: box.y + p.vy * lt * 0.4, w: box.w, h: box.h }
+                if (h.shape === 'circle') {
+                  if (circleRect(h.x + mvx * lt, h.y + mvy * lt, h.r + 4, pBox)) { imminent = true; break }
+                } else if (h.shape === 'rect') {
+                  if (rectRect({ x: h.x + mvx * lt, y: h.y + mvy * lt, w: h.w, h: h.h }, pBox)) { imminent = true; break }
+                }
               }
             }
           }
@@ -2702,12 +3807,64 @@ export class Game {
     if (this.skillBanner) { this.skillBanner.t += rawDt; if (this.skillBanner.t > 1.8) this.skillBanner = null }
     if (this.sayLine) { this.sayLine.t += rawDt; if (this.sayLine.t > 2.4) this.sayLine = null }
     if (this.magicCircle) this.magicCircle.t += dt
-    if (this.eclipseBell) {
-      this.eclipseBell.t += dt
-      this.eclipseBell.appear = Math.min(1, this.eclipseBell.appear + dt * 2.5)
-      this.eclipseBell.tollT = Math.max(0, this.eclipseBell.tollT - dt * 1.4)
+    for (const m of this.mirrors) m.appear = Math.min(1, m.appear + dt * 3)
+    if (this.mirrorDarkTarget > this.mirrorDark) {
+      this.mirrorDark = Math.min(this.mirrorDarkTarget, this.mirrorDark + dt * 2.2)
+    } else if (this.mirrorDarkTarget < this.mirrorDark) {
+      this.mirrorDark = Math.max(this.mirrorDarkTarget, this.mirrorDark - dt * 2.4)
     }
-    if (this.ult) this.ult.t += dt
+    if (this.eclipseBell) {
+      const eb = this.eclipseBell
+      eb.t += dt
+      eb.tollFlash = Math.max(0, eb.tollFlash - dt * 1.9)
+      eb.vib = Math.max(0, eb.vib - dt * 1.55)
+      eb.beamT = Math.max(0, eb.beamT - dt * 2.1)
+      // Heavy cathedral bell pendulum physics when not being hoisted in windup
+      if (eb.targetAngle == null) {
+        const accel = -52 * eb.angle - 3.6 * eb.angVel
+        eb.angVel += accel * dt
+        eb.angle = clamp(eb.angle + eb.angVel * dt, -0.58, 0.58)
+      }
+      // Expanding sonic resonance rings
+      for (const r of eb.rings) {
+        r.life -= dt
+        const u = 1 - clamp(r.life / r.max, 0, 1)
+        r.r = lerp(r.r, r.maxR, Math.min(1, dt * (5.5 + u * 3)))
+      }
+      eb.rings = eb.rings.filter((r) => r.life > 0)
+      // Floating golden & crimson eclipse embers
+      for (const m of eb.motes) {
+        m.life -= dt
+        m.x += m.vx * dt
+        m.y += m.vy * dt
+        m.vx *= Math.pow(0.25, dt)
+        m.vy *= Math.pow(0.35, dt)
+      }
+      eb.motes = eb.motes.filter((m) => m.life > 0)
+    }
+    if (this.ult) {
+      this.ult.t += dt
+      for (const pn of this.ult.panels) {
+        if (pn.flash > 0) pn.flash = Math.max(0, pn.flash - dt * 2.6)
+      }
+      if (this.ult.standingMirrors) {
+        for (const sm of this.ult.standingMirrors) {
+          if (sm.flash > 0) sm.flash = Math.max(0, sm.flash - dt * 2.6)
+        }
+      }
+    }
+    if (this.zangetsu) {
+      const z = this.zangetsu
+      z.t += dt
+      for (const s of z.moonShards) {
+        s.life -= dt
+        s.vy += 420 * dt
+        s.x += s.vx * dt
+        s.y += s.vy * dt
+        s.rot += s.vr * dt
+      }
+      z.moonShards = z.moonShards.filter((s) => s.life > 0 && s.y < H + 40)
+    }
     if (this.flash) { this.flash.a -= rawDt * 2.2; if (this.flash.a <= 0) this.flash = null }
     this.shakeAmt *= Math.pow(0.004, rawDt)
 
@@ -2746,15 +3903,22 @@ export class Game {
     ctx.save()
     this.camera.applyWorld(ctx)
     if (this.mode === 'practice') this.drawPortals(ctx)
+    // Atmospheric darkening during Vermilla's Mirror Step so her glowing gothic mirrors shine out of the dark
+    if (this.mirrorDark > 0.005) {
+      ctx.fillStyle = `rgba(4,1,10,${this.mirrorDark})`
+      ctx.fillRect(-200, -160, W + 400, H + 320)
+    }
     // mirrors
+    const mirrorLum = clamp((this.mirrorDark || 0) * 1.45, 0, 1)
     for (const m of this.mirrors) {
-      m.appear = Math.min(1, m.appear + this.dt * 3)
       ctx.globalAlpha = m.appear
-      drawMirror(ctx, m.x, m.y, 74, 120, m.glow, this.time)
+      drawMirror(ctx, m.x, m.y, 74, 120, m.glow, this.time, 0, mirrorLum)
       ctx.globalAlpha = 1
     }
     if (this.magicCircle) this.drawMagicCircle(ctx, this.magicCircle)
     if (this.eclipseBell) this.drawCenterBell(ctx, this.eclipseBell)
+    if (this.stage <= 0 && !this.zangetsu) this.drawShrineMoon(ctx, 945, 118, 64, 0.78)
+    if (this.zangetsu) this.drawZangetsu(ctx, 'back')
     if (this.ult) this.drawUlt(ctx, 'back')
     // ground scorch decals, ground perspective shock rings, & crescent wind-kick dust puffs
     this.vfx.drawGround(ctx)
@@ -2770,6 +3934,7 @@ export class Game {
     for (const h of this.hazards) if (h.draw && h.t >= h.warn) h.draw(h, ctx, this)
     this.vfx.drawForeground(ctx)
     this.drawParticles(ctx)
+    if (this.zangetsu) this.drawZangetsu(ctx, 'front')
     if (this.ult) this.drawUlt(ctx, 'front')
     // Pop-in floating anime damage numbers & callouts
     for (const t of this.texts) {
@@ -2836,6 +4001,15 @@ export class Game {
     if (hd.dmgVignette > 0.01) drawEdge('rgba(215,12,42,0.72)', hd.dmgVignette)
     if (hd.parryVignette > 0.01) drawEdge('rgba(255,210,105,0.52)', hd.parryVignette)
     if (hd.guardVignette > 0.01) drawEdge('rgba(120,225,255,0.34)', hd.guardVignette)
+    // Abyssal edge framing during Vermilla's darkness spectacles (Eclipse Bell, Ultimate, Mirror Step)
+    const vermillaDark = Math.max(
+      this.eclipseBell ? (this.eclipseBell.dark || 0) : 0,
+      this.ult ? (this.ult.dark || 0) : 0,
+      (this.mirrorDark || 0) * 0.75
+    )
+    if (vermillaDark > 0.02) {
+      drawEdge('rgba(2,0,8,0.78)', vermillaDark * 0.72)
+    }
     // Subtle crimson heartbeat vignette when Noctia is critically low (< 30 HP)
     if (this.mode !== 'practice' && !this.player.dead && this.player.hp <= 30) {
       const pulse = 0.22 + 0.16 * Math.sin(this.time * 6.5)
@@ -2864,33 +4038,221 @@ export class Game {
         glow(ctx, 640, 320, 340, '#8a4dff', 0.14 + Math.sin(t * 3) * 0.05)
       }
     } else {
-      // Prismatic stained-glass rainbow-gold & crimson god rays streaming from the rose window (Image 2 top-right!)
-      const rayCols = [
-        'rgba(255,215,120,', 'rgba(255,130,175,', 'rgba(170,130,255,',
-        'rgba(130,220,255,', 'rgba(255,190,110,', 'rgba(255,95,140,',
-      ]
-      const cx = 640, cy = 205
-      for (let i = 0; i < 6; i++) {
-        const spread = (i - 2.5) * 235 + Math.sin(t * 0.35 + i * 1.4) * 32
-        const a = (this.boss && this.boss.phase2 ? 0.22 : 0.13) + Math.sin(t * 0.8 + i) * 0.03
-        const rg = ctx.createLinearGradient(cx, cy, cx + spread, GROUND)
-        rg.addColorStop(0, rayCols[i] + (a * 1.4).toFixed(3) + ')')
-        rg.addColorStop(0.6, rayCols[i] + (a * 0.7).toFixed(3) + ')')
-        rg.addColorStop(1, rayCols[i] + '0)')
-        ctx.fillStyle = rg
-        ctx.beginPath()
-        ctx.moveTo(cx + (i - 2.5) * 18 - 10, cy)
-        ctx.lineTo(cx + (i - 2.5) * 18 + 26, cy)
-        ctx.lineTo(cx + spread + 90, GROUND + 30)
-        ctx.lineTo(cx + spread - 70, GROUND + 30)
-        ctx.closePath()
-        ctx.fill()
+      // Suppress ambient cathedral god-rays smoothly when Vermilla plunges the cathedral into darkness
+      const darkAmt = Math.max(
+        this.eclipseBell ? (this.eclipseBell.dark || 0) : 0,
+        this.ult ? (this.ult.dark || 0) : 0,
+        this.mirrorDark || 0
+      )
+      const ambVis = clamp(1 - darkAmt * 1.15, 0, 1)
+      if (ambVis > 0.01) {
+        // Prismatic stained-glass rainbow-gold & crimson god rays streaming from the rose window (Image 2 top-right!)
+        const rayCols = [
+          'rgba(255,215,120,', 'rgba(255,130,175,', 'rgba(170,130,255,',
+          'rgba(130,220,255,', 'rgba(255,190,110,', 'rgba(255,95,140,',
+        ]
+        const cx = 640, cy = 205
+        for (let i = 0; i < 6; i++) {
+          const spread = (i - 2.5) * 235 + Math.sin(t * 0.35 + i * 1.4) * 32
+          const a = ((this.boss && this.boss.phase2 ? 0.22 : 0.13) + Math.sin(t * 0.8 + i) * 0.03) * ambVis
+          const rg = ctx.createLinearGradient(cx, cy, cx + spread, GROUND)
+          rg.addColorStop(0, rayCols[i] + (a * 1.4).toFixed(3) + ')')
+          rg.addColorStop(0.6, rayCols[i] + (a * 0.7).toFixed(3) + ')')
+          rg.addColorStop(1, rayCols[i] + '0)')
+          ctx.fillStyle = rg
+          ctx.beginPath()
+          ctx.moveTo(cx + (i - 2.5) * 18 - 10, cy)
+          ctx.lineTo(cx + (i - 2.5) * 18 + 26, cy)
+          ctx.lineTo(cx + spread + 90, GROUND + 30)
+          ctx.lineTo(cx + spread - 70, GROUND + 30)
+          ctx.closePath()
+          ctx.fill()
+        }
+        // Subtle luminous bloom at rose window center & floor reflection
+        glow(ctx, cx, cy, 200, '#ff8ab8', (0.18 + Math.sin(t * 1.2) * 0.04) * ambVis)
+        glow(ctx, cx, GROUND + 10, 260, '#ffd0a0', 0.12 * ambVis)
       }
-      // Subtle luminous bloom at rose window center & floor reflection
-      glow(ctx, cx, cy, 200, '#ff8ab8', 0.18 + Math.sin(t * 1.2) * 0.04)
-      glow(ctx, cx, GROUND + 10, 260, '#ffd0a0', 0.12)
     }
     ctx.restore()
+  }
+  // Soft full moon hanging in the shrine night sky
+  drawShrineMoon(ctx, mx, my, r, alpha = 0.78) {
+    ctx.save()
+    ctx.globalCompositeOperation = 'lighter'
+    glow(ctx, mx, my, r * 2.8, '#5868d8', 0.24 * alpha)
+    glow(ctx, mx, my, r * 1.55, '#9cd8ff', 0.34 * alpha)
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.globalAlpha = alpha
+    const mg = ctx.createRadialGradient(mx - r * 0.22, my - r * 0.22, r * 0.06, mx, my, r)
+    mg.addColorStop(0, '#ffffff')
+    mg.addColorStop(0.62, '#e2f1ff')
+    mg.addColorStop(0.88, '#a4c4f0')
+    mg.addColorStop(1, 'rgba(130,170,235,0.18)')
+    ctx.fillStyle = mg
+    ctx.beginPath(); ctx.arc(mx, my, r, 0, TAU); ctx.fill()
+    // Subtle lunar mare texture clipped inside disc
+    ctx.save()
+    ctx.beginPath(); ctx.arc(mx, my, r * 0.96, 0, TAU); ctx.clip()
+    ctx.fillStyle = 'rgba(92,110,170,0.13)'
+    ctx.beginPath(); ctx.arc(mx - r * 0.22, my - r * 0.12, r * 0.32, 0, TAU); ctx.fill()
+    ctx.beginPath(); ctx.arc(mx + r * 0.22, my + r * 0.18, r * 0.26, 0, TAU); ctx.fill()
+    ctx.beginPath(); ctx.arc(mx + r * 0.1, my - r * 0.28, r * 0.18, 0, TAU); ctx.fill()
+    ctx.restore()
+    ctx.restore()
+  }
+  // Zangetsu (斬月) sky moon transformation, flying crescent, colossal clad blade & shattered moon shards
+  drawZangetsu(ctx, layer = 'back') {
+    const z = this.zangetsu
+    const b = this.boss
+    if (!z || !b) return
+    const { moonX, moonY, moonR } = z
+
+    // Helper: draw a glowing curved crescent sliver of radius R at (0,0)
+    const paintCrescentSliver = (R, alpha = 1) => {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.globalAlpha = alpha
+      glow(ctx, R * 0.35, 0, R * 1.6, '#7fe8ff', 0.65 * alpha)
+      glow(ctx, R * 0.25, 0, R * 2.1, '#8a3dff', 0.38 * alpha)
+      ctx.fillStyle = '#e8fbff'
+      ctx.beginPath()
+      ctx.arc(0, 0, R, -Math.PI * 0.48, Math.PI * 0.48)
+      ctx.arc(-R * 0.42, 0, R * 0.94, Math.PI * 0.38, -Math.PI * 0.38, true)
+      ctx.closePath()
+      ctx.fill()
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 2.4
+      ctx.stroke()
+      ctx.restore()
+    }
+
+    if (layer === 'back') {
+      // Deep indigo nightfall behind the fighters so the moon & crescent blade blaze vividly
+      if (z.dark > 0.01) {
+        ctx.fillStyle = `rgba(6,4,22,${z.dark})`
+        ctx.fillRect(-160, -120, W + 320, H + 240)
+      }
+
+      if (z.moonState === 'full') {
+        const pulse = 1 + Math.sin(z.t * 10) * 0.03
+        this.drawShrineMoon(ctx, moonX, moonY, moonR * pulse, 0.98)
+      } else if (z.moonState === 'slicing') {
+        const sep = easeOut(z.sliceP) * 26
+        // Darkened left gibbous body
+        this.drawShrineMoon(ctx, moonX - sep * 0.25, moonY + sep * 0.15, moonR, 0.85)
+        // Bright severed crescent peeling off to the right
+        ctx.save()
+        ctx.translate(moonX + sep, moonY - sep * 0.35)
+        ctx.rotate(sep * 0.01)
+        paintCrescentSliver(moonR * 1.04, 1)
+        ctx.restore()
+        // Blinding diagonal slash cut across the moon face
+        drawRazorCut(ctx, moonX - 150, moonY + 105, moonX + 150, moonY - 105, 22 * (1 - z.sliceP * 0.5), 1 - z.sliceP * 0.35, '#bff6ff', '#8a3dff')
+      } else if (z.moonState === 'crescent') {
+        // Moon now carved into a luminous waning crescent in the night sky!
+        ctx.save()
+        ctx.globalCompositeOperation = 'lighter'
+        glow(ctx, moonX - moonR * 0.28, moonY, moonR * 1.9, '#6a48e8', 0.34)
+        glow(ctx, moonX - moonR * 0.38, moonY, moonR * 1.15, '#8ee8ff', 0.45)
+        // Soft night-sky shadow over the missing portion so it blends into the sky
+        ctx.globalCompositeOperation = 'source-over'
+        ctx.fillStyle = 'rgba(10,8,28,0.45)'
+        ctx.beginPath(); ctx.arc(moonX, moonY, moonR * 0.98, 0, TAU); ctx.fill()
+        // Crisp glowing crescent sliver remaining in the sky
+        ctx.globalCompositeOperation = 'lighter'
+        ctx.fillStyle = '#d4f2ff'
+        ctx.beginPath()
+        ctx.arc(moonX, moonY, moonR, Math.PI * 0.52, Math.PI * 1.48)
+        ctx.arc(moonX + moonR * 0.42, moonY, moonR * 0.92, -Math.PI * 0.4, Math.PI * 0.4, true)
+        ctx.closePath(); ctx.fill()
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 2.0
+        ctx.stroke()
+        ctx.restore()
+
+        // Flying severed crescent descending from the moon onto Shigure's blade (or flying back up!)
+        const hx = b.x + b.dir * 52, hy = b.y - 104
+        if (z.flyP < 1) {
+          const u = z.flyP
+          const arcX = lerp(moonX, hx, u) + Math.sin(u * Math.PI) * (hx < moonX ? -120 : 120)
+          const arcY = lerp(moonY, hy, u) - Math.sin(u * Math.PI) * 70
+          ctx.save()
+          ctx.translate(arcX, arcY)
+          ctx.rotate(u * Math.PI * 1.4)
+          paintCrescentSliver(lerp(moonR * 1.04, 125, u), 0.98)
+          ctx.restore()
+        } else if (z.returnP > 0) {
+          const u = easeOut(z.returnP)
+          const rx = lerp(hx, moonX, u)
+          const ry = lerp(hy, moonY, u)
+          ctx.save()
+          ctx.translate(rx, ry)
+          ctx.rotate(-u * Math.PI * 1.2)
+          paintCrescentSliver(lerp(135, moonR * 1.15, u), 0.98)
+          ctx.restore()
+        }
+      } else if (z.moonState === 'shattered') {
+        // Empty glowing crater ring where the moon shattered
+        ctx.save()
+        ctx.globalCompositeOperation = 'lighter'
+        glow(ctx, moonX, moonY, moonR * 2.1, '#7fe8ff', 0.24 + Math.sin(z.t * 18) * 0.08)
+        ctx.strokeStyle = 'rgba(160,235,255,0.28)'
+        ctx.lineWidth = 2
+        ctx.setLineDash([12, 16])
+        ctx.beginPath(); ctx.arc(moonX, moonY, moonR * 1.12, 0, TAU); ctx.stroke()
+        ctx.setLineDash([])
+        ctx.restore()
+      } else if (z.moonState === 'restoring') {
+        this.drawShrineMoon(ctx, moonX, moonY, moonR, (z.restoreP || 0) * 0.72)
+      }
+      return
+    }
+
+    // Front layer: colossal moon crescent clad onto Shigure's katana + cascading shattered moon crystals!
+    if (z.bladePower > 0.02 && b.visible && !b.dead && (z.bladeMode === 'lowWarn' || z.bladeMode === 'arcWarn' || (z.flyP >= 1 && z.returnP <= 0))) {
+      const d = z.bladeDir || b.dir
+      const isArc = z.bladeMode === 'arcWarn'
+      const isLow = z.bladeMode === 'lowWarn'
+      const sc = isLow || isArc ? 1.0 : 0.72 * z.bladePower
+      const bx = isArc ? b.x + d * 48 : b.x + d * (isLow ? 210 : 120)
+      const by = isLow ? GROUND - 64 : isArc ? GROUND - 365 : b.y - 115
+      ctx.save()
+      ctx.globalAlpha = clamp(z.bladePower * 0.92, 0, 1)
+      ctx.translate(bx, by)
+      ctx.scale(d, 1)
+      ctx.rotate(isLow ? 0.06 : isArc ? -1.32 : -0.32)
+      drawColossalCrescent(ctx, (isArc ? 460 : 560) * sc, (isArc ? 148 : 126) * sc, z.t, isArc
+        ? { primary: '#e0a0ff', secondary: '#ff3a72', core: '#ffffff', dark: '#140420' }
+        : { primary: '#7fe8ff', secondary: '#7a3dff', core: '#ffffff', dark: '#08051c' }
+      )
+      ctx.restore()
+    }
+
+    // Cascading glowing moon shards across the arena during the lightning rain!
+    if (z.moonShards.length) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      for (const s of z.moonShards) {
+        const a = clamp(s.life / 0.6, 0, 1)
+        ctx.save()
+        ctx.translate(s.x, s.y)
+        ctx.rotate(s.rot)
+        ctx.globalAlpha = a * 0.92
+        glow(ctx, 0, 0, s.size * 2.2, '#7fe8ff', 0.45 * a)
+        ctx.fillStyle = '#e8fbff'
+        ctx.strokeStyle = '#8cf0ff'
+        ctx.lineWidth = 1.4
+        ctx.beginPath()
+        ctx.moveTo(0, -s.size)
+        ctx.lineTo(s.size * 0.62, 0)
+        ctx.lineTo(-s.size * 0.18, s.size * 0.85)
+        ctx.lineTo(-s.size * 0.58, -s.size * 0.15)
+        ctx.closePath()
+        ctx.fill(); ctx.stroke()
+        ctx.restore()
+      }
+      ctx.restore()
+    }
   }
   drawPortals(ctx) {
     if (!this.portals || !this.portals.length) return
@@ -3012,32 +4374,162 @@ export class Game {
     }
   }
   drawCenterBell(ctx, eb) {
-    const a = easeOut(eb.appear)
-    const swing = eb.tollT * eb.swingDir
+    const a = clamp(eb.appear * (1 - eb.vanish), 0, 1)
+    const kaleido = clamp(eb.kaleido ?? a, 0, 1)
+    const dark = clamp(eb.dark ?? 0, 0, 1)
+    if (a <= 0.005 && kaleido <= 0.005 && dark <= 0.005) return
+    const dropY = (1 - eb.appear) * -220 + eb.vanish * -190
+    const bellY = eb.y + dropY
+    const kaleidoY = 205
+    const tollF = eb.tollFlash || 0
+    const charge = eb.charge || 0
+
     ctx.save()
-    // Orbiting Roman numeral clockwork ring & crimson eclipse behind the giant center bell (Image 2 Panel 3!)
-    drawClockFace(ctx, eb.x, eb.y - 10, 175 * a, eb.t * 0.55, a * 0.72, '#ffd166', '#ff2a55')
-    // Perspective ground resonance ring directly beneath the center bell
-    ctx.save()
-    ctx.translate(eb.x, GROUND + 4)
-    ctx.scale(1, 0.24)
-    ctx.globalCompositeOperation = 'lighter'
-    ctx.globalAlpha = a * (0.45 + eb.tollT * 0.55)
-    ctx.strokeStyle = '#ffd166'
-    ctx.lineWidth = 4 + eb.tollT * 5
-    ctx.beginPath(); ctx.arc(0, 0, 130 + (1 - eb.tollT) * 40, 0, TAU); ctx.stroke()
-    ctx.strokeStyle = '#ff2a55'
-    ctx.lineWidth = 2.5
-    ctx.beginPath(); ctx.arc(0, 0, 88, 0, TAU); ctx.stroke()
-    ctx.restore()
-    // Colossal ornate Gothic bronze Eclipse Bell suspended in center!
-    const tollPhase = swing * 0.45 * Math.PI
-    drawEclipseBell(ctx, eb.x, eb.y - (1 - a) * 60, 1.55 * a, tollPhase, a)
-    // Bright impact shock flash at the bell rim on each toll
-    if (eb.tollT > 0.2) {
+    // 1. Deep cathedral blackout veil with a soft spotlight aperture around the rose-window kaleidoscope
+    if (dark > 0.005) {
+      const vg = ctx.createRadialGradient(eb.x, kaleidoY, 96, eb.x, kaleidoY, 440)
+      vg.addColorStop(0, `rgba(4,1,10,${(dark * 0.16).toFixed(3)})`)
+      vg.addColorStop(0.46, `rgba(4,1,10,${(dark * 0.56).toFixed(3)})`)
+      vg.addColorStop(0.78, `rgba(3,1,8,${(dark * 0.94).toFixed(3)})`)
+      vg.addColorStop(1, `rgba(2,0,6,${Math.min(0.96, dark * 1.03).toFixed(3)})`)
+      ctx.fillStyle = vg
+      ctx.fillRect(-200, -160, W + 400, H + 320)
+    }
+
+    // 2. Radiant stained-glass Kaleidoscope shining brightly out of the darkness behind the bell!
+    if (kaleido > 0.005) {
+      drawKaleidoscope(ctx, eb.x, kaleidoY, 224 * (0.86 + 0.14 * kaleido) + tollF * 18, eb.t, {
+        alpha: kaleido * (0.94 + tollF * 0.06),
+        flash: tollF,
+        charge,
+        spin: 0.22 + charge * 0.35 + tollF * 0.45,
+      })
+    }
+
+    // 2b. Subtle counter-rotating antique Roman clockwork halos interlocking with the kaleidoscope once the bell arrives
+    if (a > 0.005) {
+      drawClockFace(ctx, eb.x, bellY - 6, 205 * (0.75 + 0.25 * a) + tollF * 18, eb.t * 0.45, a * (0.48 + tollF * 0.32), '#ffd87a', '#ff2a55')
+      drawClockFace(ctx, eb.x, bellY - 6, 132 * (0.8 + 0.2 * a), -eb.t * 0.85, a * (0.3 + charge * 0.32 + tollF * 0.25), '#ff5078', '#ffd166')
+    }
+
+    // 3. Resonant golden-crimson acoustic pillar slamming from the bell mouth to the cathedral floor on toll!
+    if (a > 0.005 && eb.beamT > 0.01) {
+      const bt = eb.beamT
+      const mouthY = bellY + 122
+      ctx.save()
       ctx.globalCompositeOperation = 'lighter'
-      glow(ctx, eb.x, eb.y + 45, 160 * eb.tollT, '#ffd166', eb.tollT * 0.75)
-      ctx.globalCompositeOperation = 'source-over'
+      const beamW = 88 * (0.45 + 0.55 * bt)
+      const bg = ctx.createLinearGradient(eb.x - beamW, 0, eb.x + beamW, 0)
+      bg.addColorStop(0, 'rgba(255,35,85,0)')
+      bg.addColorStop(0.24, `rgba(255,42,85,${0.32 * bt})`)
+      bg.addColorStop(0.5, `rgba(255,232,148,${0.62 * bt})`)
+      bg.addColorStop(0.76, `rgba(255,42,85,${0.32 * bt})`)
+      bg.addColorStop(1, 'rgba(255,35,85,0)')
+      ctx.fillStyle = bg
+      ctx.fillRect(eb.x - beamW, mouthY, beamW * 2, GROUND - mouthY + 8)
+
+      // Inner blinding golden core beam
+      const coreW = 24 * bt
+      ctx.fillStyle = `rgba(255,250,224,${0.7 * bt})`
+      ctx.fillRect(eb.x - coreW, mouthY, coreW * 2, GROUND - mouthY + 4)
+
+      // Descending acoustic wave discs cascading down the sonic pillar
+      for (let i = 0; i < 4; i++) {
+        const u = ((1 - bt) * 1.8 + i * 0.25) % 1
+        const ry = lerp(mouthY, GROUND, u)
+        const rr = lerp(52, 165, u)
+        ctx.strokeStyle = i % 2 === 0 ? '#ffe494' : '#ff3c6a'
+        ctx.globalAlpha = bt * (1 - u * 0.65) * 0.85
+        ctx.lineWidth = 3.2 * bt
+        ctx.beginPath()
+        ctx.ellipse(eb.x, ry, rr, rr * 0.22, 0, 0, TAU)
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+
+    // 4. Perspective ornate cathedral resonance seal on the stone floor beneath the bell
+    if (a > 0.005) {
+      ctx.save()
+      ctx.translate(eb.x, GROUND + 4)
+      ctx.scale(1, 0.24)
+      ctx.globalCompositeOperation = 'lighter'
+      const sealR = 152 + tollF * 42 + charge * 18
+      ctx.globalAlpha = a * (0.42 + tollF * 0.55 + charge * 0.25)
+      ctx.strokeStyle = '#ffd87a'
+      ctx.lineWidth = 4.5 + tollF * 5
+      ctx.beginPath(); ctx.arc(0, 0, sealR, 0, TAU); ctx.stroke()
+      ctx.strokeStyle = '#ff2a55'
+      ctx.lineWidth = 2.8
+      ctx.beginPath(); ctx.arc(0, 0, sealR * 0.72, 0, TAU); ctx.stroke()
+      // Rotating gothic octagram inside the floor seal
+      ctx.rotate(eb.t * 0.75)
+      ctx.strokeStyle = 'rgba(255,216,122,0.75)'
+      ctx.lineWidth = 2.2
+      ctx.beginPath()
+      for (let i = 0; i < 8; i++) {
+        const a0 = (i / 8) * TAU
+        const a1 = ((i + 3) / 8) * TAU
+        ctx.moveTo(Math.cos(a0) * sealR * 0.7, Math.sin(a0) * sealR * 0.7)
+        ctx.lineTo(Math.cos(a1) * sealR * 0.7, Math.sin(a1) * sealR * 0.7)
+      }
+      ctx.stroke()
+      ctx.restore()
+
+      // 5. Colossal Golden Gothic Eclipse Bell suspended on cathedral chains!
+      drawEclipseBell(ctx, eb.x, bellY, 1.18 * (0.86 + 0.14 * a), {
+        swingAng: eb.angle,
+        tollFlash: tollF,
+        charge,
+        vib: eb.vib || 0,
+        t: eb.t,
+        alpha: a,
+        intensity: 1.15 + (eb.tollCount || 0) * 0.14,
+      })
+    }
+
+    // 6. Expanding multi-layered sonic shockwave rings radiating from the bell's mouth
+    if (eb.rings && eb.rings.length) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      for (const r of eb.rings) {
+        const k = clamp(r.life / r.max, 0, 1)
+        ctx.save()
+        ctx.translate(r.x, r.y + dropY)
+        ctx.globalAlpha = k * 0.85 * Math.max(a, kaleido)
+        ctx.strokeStyle = r.color
+        ctx.lineWidth = r.lw * (0.4 + 0.6 * k)
+        ctx.beginPath()
+        ctx.ellipse(0, 0, r.r, r.r * r.oval, 0, 0, TAU)
+        ctx.stroke()
+        ctx.restore()
+      }
+      ctx.restore()
+    }
+
+    // 7. Swirling golden, crimson & prismatic kaleidoscope embers
+    if (eb.motes && eb.motes.length) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      for (const m of eb.motes) {
+        const k = clamp(m.life / m.max, 0, 1)
+        ctx.globalAlpha = k * 0.92
+        ctx.fillStyle = m.color
+        ctx.beginPath()
+        ctx.arc(m.x, m.y, m.size * (0.5 + 0.5 * k), 0, TAU)
+        ctx.fill()
+      }
+      ctx.restore()
+    }
+
+    // 8. Blinding golden-crimson shock flash at the bell lip on each toll
+    if (a > 0.005 && tollF > 0.08) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      glow(ctx, eb.x, bellY + 125, 220 * tollF, '#ffe082', tollF * 0.82)
+      glow(ctx, eb.x, bellY + 125, 130 * tollF, '#ffffff', tollF * 0.65)
+      drawAnamorphicGleam(ctx, eb.x, bellY + 125, 115 * tollF, '#ffe082', '#ff2a55', tollF * 0.9, eb.angle * 0.4)
+      ctx.restore()
     }
     ctx.restore()
   }
@@ -3088,57 +4580,86 @@ export class Game {
   drawUlt(ctx, layer = 'back') {
     const u = this.ult
     const pv = ASSETS.portrait.vermilla
+    const conv = u.converge || 0
     if (layer === 'back') {
-      // Abyssal mirror realm darkening behind fighters so Noctia & Vermilla stay crystal-clear!
-      ctx.fillStyle = `rgba(6,2,16,${u.dark})`
-      ctx.fillRect(0, 0, W, H)
+      // Total pitch-black cathedral blackout so ONLY the glowing mirrors pierce the abyss!
+      ctx.fillStyle = `rgba(2,1,6,${clamp(u.dark, 0, 0.98)})`
+      ctx.fillRect(-200, -160, W + 400, H + 320)
 
-      // Concentric spinning crimson ritual magic circles on the cathedral floor (Image 2 Panel 5!)
+      // Faint whisper of crimson floor ritual reflection (muted so the mirrors dominate the dark)
       ctx.save()
       ctx.translate(W / 2, GROUND - 8)
-      ctx.scale(1, 0.26)
+      ctx.scale(1, 0.24)
       ctx.globalCompositeOperation = 'lighter'
-      ctx.globalAlpha = Math.min(0.85, u.t * 1.2)
+      ctx.globalAlpha = clamp(u.dark * 0.22 + conv * 0.32, 0, 0.55)
       ctx.strokeStyle = '#ff2a55'
-      ctx.lineWidth = 4
-      ctx.beginPath(); ctx.arc(0, 0, 390, 0, TAU); ctx.stroke()
-      ctx.strokeStyle = '#ffd0e0'
-      ctx.lineWidth = 2
-      ctx.beginPath(); ctx.arc(0, 0, 320, 0, TAU); ctx.stroke()
-      ctx.rotate(this.time * 0.9)
-      ctx.strokeStyle = '#d6234a'
+      ctx.lineWidth = 3
+      ctx.beginPath(); ctx.arc(0, 0, 360, 0, TAU); ctx.stroke()
+      ctx.rotate(this.time * 0.7)
+      ctx.strokeStyle = 'rgba(214,35,74,0.65)'
+      ctx.lineWidth = 1.6
       ctx.beginPath()
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * TAU
         const b = ((i + 3) / 8) * TAU
-        ctx.moveTo(Math.cos(a) * 320, Math.sin(a) * 320)
-        ctx.lineTo(Math.cos(b) * 320, Math.sin(b) * 320)
+        ctx.moveTo(Math.cos(a) * 290, Math.sin(a) * 290)
+        ctx.lineTo(Math.cos(b) * 290, Math.sin(b) * 290)
       }
       ctx.stroke()
       ctx.restore()
 
-      // Giant faceted floating mirror shards reflecting Vermilla's haunting crimson eyes! (EXACT Image 2 Panel 5!)
+      // Luminous Gothic Arched Mirrors shining vividly out of the pitch-black darkness!
+      if (!u.shattered && u.standingMirrors && u.standingMirrors.length) {
+        const appear = clamp((u.t - 0.1) * 1.45, 0, 1)
+        for (const sm of u.standingMirrors) {
+          const fl = clamp((sm.flash || 0) + conv * 0.85, 0, 1)
+          const jitterX = conv > 0.2 ? Math.sin(this.time * 65 + sm.seed * 19) * conv * 4 : 0
+          const bobY = Math.sin(this.time * 1.5 + sm.seed * 8) * 6
+          ctx.save()
+          ctx.globalAlpha = appear
+          drawMirror(ctx, sm.x + jitterX, sm.y + bobY, sm.w, sm.h, fl, this.time, conv * 0.9, 1.0)
+          ctx.restore()
+        }
+      }
+
+      // Giant faceted floating mirror shards blazing brightly in the dark with Vermilla's eyes!
       if (!u.shattered) {
         for (let idx = 0; idx < u.panels.length; idx++) {
           const pn = u.panels[idx]
           pn.a += pn.va * this.dt
-          const alpha = Math.min(1, u.t * 1.4)
+          const fl = clamp((pn.flash || 0) + conv * 0.85, 0, 1)
+          const alpha = Math.min(1, u.t * 1.45)
+          const jx = conv > 0.2 ? Math.sin(this.time * 72 + pn.seed * 23) * conv * 4.5 : 0
+          const jy = conv > 0.2 ? Math.cos(this.time * 64 + pn.seed * 17) * conv * 3.5 : 0
+          const r = pn.r
+
           ctx.save()
-          ctx.translate(pn.x, pn.y + Math.sin(this.time * 1.8 + pn.seed * 6) * 7)
+          ctx.translate(pn.x + jx, pn.y + jy + Math.sin(this.time * 1.8 + pn.seed * 6) * 7)
+
+          // Tight, focused moonlight & crimson glow around each mirror so the space between mirrors stays pitch-black!
+          ctx.save()
+          ctx.globalCompositeOperation = 'lighter'
+          ctx.globalAlpha = alpha
+          glow(ctx, 0, 0, r * (1.48 + fl * 0.42), fl > 0.18 ? '#ff3a72' : '#b8b4ff', 0.24 + fl * 0.28)
+          glow(ctx, 0, 0, r * (1.08 + fl * 0.22), fl > 0.18 ? '#ffe2ee' : '#f2f4ff', 0.22 + fl * 0.26)
+          ctx.restore()
+
           ctx.rotate(pn.a)
           ctx.globalAlpha = alpha
 
-          // Faceted angular mirror shard polygon
-          const r = pn.r
-          ctx.beginPath()
-          ctx.moveTo(-r * 0.22, -r * 0.88)
-          ctx.lineTo(r * 0.85, -r * 0.34)
-          ctx.lineTo(r * 0.62, r * 0.72)
-          ctx.lineTo(-r * 0.38, r * 0.86)
-          ctx.lineTo(-r * 0.92, r * 0.08)
-          ctx.closePath()
+          // Faceted angular mirror shard polygon helper (reused for clip + illuminated outer rim!)
+          const traceShard = () => {
+            ctx.beginPath()
+            ctx.moveTo(-r * 0.22, -r * 0.88)
+            ctx.lineTo(r * 0.85, -r * 0.34)
+            ctx.lineTo(r * 0.62, r * 0.72)
+            ctx.lineTo(-r * 0.38, r * 0.86)
+            ctx.lineTo(-r * 0.92, r * 0.08)
+            ctx.closePath()
+          }
+          traceShard()
 
-          ctx.fillStyle = '#0e071c'
+          ctx.fillStyle = '#140c28'
           ctx.fill()
 
           ctx.save()
@@ -3150,21 +4671,50 @@ export class Game {
             const eyeShiftX = idx % 2 === 1 ? r * 0.35 : idx % 2 === 0 && idx > 0 ? -r * 0.35 : 0
             ctx.drawImage(pv, -dw / 2 + eyeShiftX, -dh * 0.42, dw, dh)
           }
+          // Bright mirror silver sheen & sweeping moonlight reflection inside the glass
           const sheen = ctx.createLinearGradient(-r, -r, r, r)
-          sheen.addColorStop(0, 'rgba(210,220,255,0.28)')
-          sheen.addColorStop(0.45, 'rgba(255,255,255,0.05)')
-          sheen.addColorStop(0.55, 'rgba(255,255,255,0.32)')
-          sheen.addColorStop(1, 'rgba(180,30,80,0.22)')
+          sheen.addColorStop(0, `rgba(235,240,255,${0.36 + fl * 0.25})`)
+          sheen.addColorStop(0.42, 'rgba(255,255,255,0.06)')
+          sheen.addColorStop(0.54, `rgba(255,255,255,${0.44 + fl * 0.3})`)
+          sheen.addColorStop(1, `rgba(255,60,115,${0.26 + fl * 0.3})`)
           ctx.fillStyle = sheen
           ctx.fillRect(-r, -r, r * 2, r * 2)
+
+          // Dynamic sweeping reflection band across the mirror face
+          ctx.globalCompositeOperation = 'lighter'
+          const sweepX = (((this.time * 95 + pn.seed * 340) % (r * 3.8)) - r * 1.9)
+          ctx.fillStyle = `rgba(255,250,255,${0.24 + fl * 0.3})`
+          ctx.beginPath()
+          ctx.moveTo(sweepX, -r * 1.2)
+          ctx.lineTo(sweepX + r * 0.26, -r * 1.2)
+          ctx.lineTo(sweepX - r * 0.35, r * 1.2)
+          ctx.lineTo(sweepX - r * 0.61, r * 1.2)
+          ctx.closePath()
+          ctx.fill()
+
+          // Crisp hairline cracks fracturing across each mirror glass as the final shatter converges!
+          if (conv > 0.05) {
+            ctx.strokeStyle = 'rgba(255,245,252,0.88)'
+            ctx.lineWidth = 1.4 + conv * 0.9
+            ctx.beginPath()
+            for (let c = 0; c < 6; c++) {
+              const ca = c * 1.05 + pn.seed * 3
+              ctx.moveTo(0, 0)
+              ctx.lineTo(Math.cos(ca) * r * 0.52 * conv, Math.sin(ca) * r * 0.52 * conv)
+              ctx.lineTo(Math.cos(ca + 0.16) * r * 0.95 * conv, Math.sin(ca + 0.16) * r * 0.95 * conv)
+            }
+            ctx.stroke()
+          }
           ctx.restore()
 
-          ctx.strokeStyle = '#ffd8e8'
-          ctx.lineWidth = 2.2
-          ctx.stroke()
+          // Blazing illuminated mirror rim around the shard polygon (silver-white bevel + crimson-silver bloom!)
+          traceShard()
           ctx.globalCompositeOperation = 'lighter'
-          ctx.strokeStyle = 'rgba(255,42,95,0.65)'
-          ctx.lineWidth = 6
+          ctx.strokeStyle = fl > 0.15 ? `rgba(255,60,120,${0.72 + fl * 0.28})` : 'rgba(215,205,255,0.68)'
+          ctx.lineWidth = 7 + fl * 5
+          ctx.stroke()
+          ctx.strokeStyle = '#ffffff'
+          ctx.lineWidth = 2.4 + fl * 1.2
           ctx.stroke()
           ctx.restore()
         }
@@ -3173,19 +4723,19 @@ export class Game {
       return
     }
 
-    // Front layer: luminous spiderweb reality cracks radiating across the screen
-    if (!u.shattered) {
+    // Front layer: keep pure darkness during slashes, then spiderweb reality cracks burst across the dark as the final ring converges!
+    if (!u.shattered && conv > 0.02) {
       ctx.save()
       ctx.globalCompositeOperation = 'lighter'
-      ctx.globalAlpha = 0.65
+      ctx.globalAlpha = 0.25 + conv * 0.65
       const cx = this.boss.x, cy = this.boss.y - 100
-      ctx.strokeStyle = 'rgba(255,220,235,0.85)'
-      ctx.lineWidth = 1.6
+      ctx.strokeStyle = 'rgba(255,235,245,0.9)'
+      ctx.lineWidth = 1.6 + conv * 1.0
       ctx.beginPath()
       for (let i = 0; i < 16; i++) {
         const a = (i / 16) * TAU + 0.15
         let x = cx, y = cy
-        const L = 980 * u.crack
+        const L = 980 * easeOut(conv)
         for (let s = 0; s < 7; s++) {
           ctx.moveTo(x, y)
           x += Math.cos(a + Math.sin(i * 7 + s * 1.7) * 0.35) * (L / 7)
@@ -3194,8 +4744,8 @@ export class Game {
         }
       }
       ctx.stroke()
-      ctx.strokeStyle = 'rgba(255,42,95,0.4)'
-      ctx.lineWidth = 4.5
+      ctx.strokeStyle = `rgba(255,42,95,${0.32 + conv * 0.45})`
+      ctx.lineWidth = 4.5 + conv * 3
       ctx.stroke()
       ctx.restore()
     }
@@ -3463,31 +5013,56 @@ export class Game {
       ctx.font = font(13, 600)
       ctx.fillStyle = '#dfd2f8'
       ctx.strokeStyle = 'rgba(6,2,14,0.92)'; ctx.lineWidth = 3.5
-      ctx.strokeText(t('practiceHint'), W / 2, 98)
-      ctx.fillText(t('practiceHint'), W / 2, 98)
+      ctx.strokeText(t('practiceHint'), W / 2, 92)
+      ctx.fillText(t('practiceHint'), W / 2, 92)
 
-      // Interactive control chips that light up gold when tested!
+      // Interactive two-line control chips (all bound keys on top, action below) that light up gold when tested
       const chips = [
-        ['move', `${L.move} ${t('pActMove')}`],
-        ['jump', `${L.jump} ${t('pActJump')}`],
-        ['dash', `${L.dash} ${t('pActDash')}`],
-        ['attack', `${L.attack} ${t('pActAttack')}`],
-        ['guard', `${L.guard} ${t('pActGuard')}`],
+        ['move', L.move, t('pActMove')],
+        ['jump', L.jump, t('pActJump')],
+        ['dash', L.dash, t('pActDash')],
+        ['attack', L.attack, t('pActAttack')],
+        ['guard', L.guard, t('pActGuard')],
       ]
-      const cw = 152, gap = 10
-      const totalW = chips.length * cw + (chips.length - 1) * gap
+      const gap = 10
+      const ch = 46
+      const cy = 106
+      const widths = chips.map(([, keyTxt, actTxt]) => {
+        ctx.font = font(13, 800)
+        const kw = ctx.measureText(keyTxt).width
+        ctx.font = font(12, 700)
+        const aw = ctx.measureText('✦ ' + actTxt).width
+        return Math.max(106, Math.ceil(Math.max(kw, aw)) + 26)
+      })
+      const maxTotalW = 760
+      let totalW = widths.reduce((a, b) => a + b, 0) + (chips.length - 1) * gap
+      if (totalW > maxTotalW) {
+        const s = (maxTotalW - (chips.length - 1) * gap) / (totalW - (chips.length - 1) * gap)
+        for (let i = 0; i < widths.length; i++) widths[i] = Math.floor(widths[i] * s)
+        totalW = widths.reduce((a, b) => a + b, 0) + (chips.length - 1) * gap
+      }
       let cx = (W - totalW) / 2
-      const cy = 114
-      for (const [k, label] of chips) {
+      for (let i = 0; i < chips.length; i++) {
+        const [k, keyTxt, actTxt] = chips[i]
+        const cw = widths[i]
         const done = !!(this.practiceTried && this.practiceTried[k])
-        ctx.fillStyle = done ? 'rgba(68,26,52,0.86)' : 'rgba(14,7,26,0.78)'
-        roundRect(ctx, cx, cy, cw, 28, 4); ctx.fill()
-        ctx.strokeStyle = done ? '#ffd166' : 'rgba(200,180,235,0.4)'
+        ctx.fillStyle = done ? 'rgba(68,26,52,0.88)' : 'rgba(14,7,26,0.82)'
+        roundRect(ctx, cx, cy, cw, ch, 5); ctx.fill()
+        ctx.strokeStyle = done ? '#ffd166' : 'rgba(200,180,235,0.45)'
         ctx.lineWidth = done ? 1.6 : 1
         ctx.stroke()
-        ctx.font = font(13, 700)
-        ctx.fillStyle = done ? '#ffe08a' : '#e6dcf8'
-        ctx.fillText((done ? '✦ ' : '') + label, cx + cw / 2, cy + 19)
+
+        ctx.fillStyle = done ? 'rgba(255,209,102,0.28)' : 'rgba(200,180,235,0.18)'
+        ctx.fillRect(cx + 12, cy + 23, cw - 24, 1)
+
+        ctx.font = font(13, 800)
+        ctx.fillStyle = done ? '#fff2b2' : '#ffffff'
+        ctx.fillText(keyTxt, cx + cw / 2, cy + 17, cw - 12)
+
+        ctx.font = font(12, 700)
+        ctx.fillStyle = done ? '#ffd166' : '#d8caf2'
+        ctx.fillText((done ? '✦ ' : '') + actTxt, cx + cw / 2, cy + 38, cw - 12)
+
         cx += cw + gap
       }
     }
