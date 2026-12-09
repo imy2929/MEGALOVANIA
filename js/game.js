@@ -1,6 +1,6 @@
 import {
   W, H, GROUND, SPECS, ASSETS, basePose, drawCharacter, drawMirror, drawSword,
-  drawClockFace, drawEclipseBell, drawKaleidoscope, drawPrismWing,
+  drawClockFace, drawEclipseBell, drawKaleidoscope,
   paintShrine, paintCathedral,
 } from './art.js'
 import {
@@ -2019,16 +2019,16 @@ class Vermilla extends Boss {
     this.setAnim('idle')
     yield 0.6
   }
-  // --- 剣の雨: Vermilla leaps HIGH into the upper cathedral and summons 3x swords (54 blades!)
+  // --- 剣の雨: Vermilla floats high and arrays 3 concentric horizontal rings of blades around her, raining inner -> outer!
   *swords() {
     const g = this.g
     g.skill('skillSwords')
     this.setAnim('raise')
     g.sound.play('charge')
-    // High dramatic leap upward toward the stained-glass rose window!
+    // Dramatic leap to exact upper-center arena so all 3 concentric horizontal rings frame Vermilla symmetrically and the 3rd ring spans the full screen width
     const sx = this.x, sy = this.y
-    const tx = clamp(this.x, 340, W - 340)
-    const ty = GROUND - 355
+    const tx = W / 2
+    const ty = GROUND - 325
     g.vfx.spawnShockRing(sx, GROUND + 2, { r0: 14, r1: 145, dur: 0.38, ground: true, primary: '#ff4d7a', secondary: '#8a0e32', thickness: 11 })
     g.vfx.spawnDustPuff(sx, GROUND, 0, 6, '#ffb7d0')
     g.shards(sx, sy - 60, 14, 240)
@@ -2046,38 +2046,96 @@ class Vermilla extends Boss {
       yield
     }
     this.x = tx; this.y = ty
-    g.magicCircle = { x: this.x, y: this.y - 160, t: 0 }
-    yield 0.45
 
-    // 3x sword count! 54 blades (3 rapid sweeping curtains of 18) + 18 aimed in Phase 2!
-    const waves = this.phase2
-      ? ['both', 'ltr', 'rtl', 'aimed']
-      : (Math.random() < 0.5 ? ['ltr', 'rtl', 'both'] : ['rtl', 'ltr', 'both'])
-    let spawnIdx = 0
-    for (const w of waves) {
-      const xs = []
-      const N = 18
-      const step = (RIGHT - LEFT - 20) / (N - 1)
-      if (w === 'ltr' || w === 'rtl') {
-        for (let i = 0; i < N; i++) xs.push(LEFT + 10 + (w === 'ltr' ? i : N - 1 - i) * step + rand(-10, 10))
-      } else if (w === 'both') {
-        for (let i = 0; i < N / 2; i++) {
-          xs.push(LEFT + 10 + i * step + rand(-8, 8))
-          xs.push(RIGHT - 10 - i * step + rand(-8, 8))
-        }
-      } else {
-        // 3x aimed swords (18 blades)
-        for (let i = 0; i < 18; i++) xs.push(clamp(this.player.x + rand(-110, 110), LEFT + 20, RIGHT - 20))
-      }
-      const gap = w === 'aimed' ? 0.095 : 0.032
-      for (const x of xs) {
-        g.addSword(clamp(x, LEFT + 14, RIGHT - 14), w === 'aimed' ? 0.52 : 0.62, rand(18, 62))
-        if (spawnIdx++ % 2 === 0) g.sound.play('swordSpawn')
-        yield gap
-      }
-      yield 0.32
+    // Center the 3 horizontal rings on Vermilla's torso so the blades truly orbit around her
+    const cx = this.x
+    const cy = this.y - 108
+    const speedMul = this.P(1, 1.25)
+    const ringDefs = [
+      { rx: 210, ry: 35, count: this.P(9, 11), omega: 0.44 * speedMul },
+      { rx: 420, ry: 66, count: this.P(15, 17), omega: -0.34 * speedMul },
+      { rx: 632, ry: 96, count: this.P(19, 21), omega: 0.26 * speedMul },
+    ]
+    const mc = {
+      x: cx,
+      y: cy,
+      t: 0,
+      dark: 0,
+      darkTarget: 0.28,
+      rings: ringDefs.map((d) => ({
+        rx: d.rx,
+        ry: d.ry,
+        count: d.count,
+        omega: d.omega,
+        rot: rand(0, TAU),
+        targetRot: null,
+        state: 'hidden', // hidden -> forming -> ready -> locked -> fired
+        appear: 0,
+        flash: 0,
+        fade: 1,
+        expand: 1,
+      })),
     }
-    yield 0.35
+    g.magicCircle = mc
+
+    // Phase 1: Set all 3 horizontal concentric sword rings (inner -> middle -> outer) around Vermilla
+    const ringSwords = [[], [], []]
+    let spawnSfx = 0
+    for (let r = 0; r < 3; r++) {
+      const ring = mc.rings[r]
+      const N = ring.count
+      ring.state = 'forming'
+      ring.flash = 0.85
+      g.ring(cx, cy, 18, ring.rx * 0.38, r === 0 ? '#ffd166' : '#ff2a55', 0.34)
+      const spawnStep = r === 0 ? 0.026 : r === 1 ? 0.021 : 0.017
+      for (let i = 0; i < N; i++) {
+        const theta0 = (i / N) * TAU
+        const sw = g.addRingSword(mc, r, i, theta0)
+        ringSwords[r].push(sw)
+        if (spawnSfx++ % 2 === 0) g.sound.play('swordSpawn')
+        yield spawnStep
+      }
+      ring.state = 'ready'
+      yield 0.07
+    }
+
+    // Brief dramatic showcase pause with all 3 horizontal rings orbiting around Vermilla
+    yield this.P(0.42, 0.30)
+
+    // Phase 2: Rain down strictly from inner ring -> middle ring -> outer ring!
+    const lockDur = this.P(0.54, 0.46)
+    const waveGap = this.P(0.56, 0.46)
+    for (let r = 0; r < 3; r++) {
+      const ring = mc.rings[r]
+      const N = ring.count
+      // Snap ring smoothly to nearest staggered phase (m + 0.5) * PI / N so front & back blades NEVER share an X coordinate!
+      const step = Math.PI / N
+      const m = Math.round(ring.rot / step - 0.5)
+      ring.targetRot = (m + 0.5) * step
+      ring.state = 'locked'
+      ring.flash = 1.0
+      g.sound.play('charge')
+      g.camera.punch(0, 55 + r * 20, 0)
+      for (const sw of ringSwords[r]) {
+        const finalTheta = sw.theta0 + ring.targetRot
+        // Subtle inner-to-outer ripple within each ring (0..0.09s) for crisp rain rhythm
+        const ripple = Math.abs(Math.cos(finalTheta)) * 0.09
+        sw.lock(ring.targetRot, lockDur, ripple)
+      }
+      // Wait through lock-on telegraph, then burst the ring halo as the blades drop
+      yield lockDur
+      ring.state = 'fired'
+      ring.flash = 1.0
+      g.sound.play('swordSpawn')
+      if (r < 2) {
+        yield waveGap
+      } else {
+        yield 0.42
+      }
+    }
+
+    mc.darkTarget = 0
+    yield 0.22
     g.magicCircle = null
     // Gracefully descend back to arena floor
     for (let t = 0; t < 0.45; t += g.dt) {
@@ -2086,7 +2144,7 @@ class Vermilla extends Boss {
     }
     this.y = GROUND - this.hover
     this.setAnim('idle')
-    yield this.P(0.65, 0.45)
+    yield this.P(0.62, 0.45)
   }
   // --- 砕けた現実: pitch-black cathedral blackout where ONLY glowing mirrors & Vermilla's reflections shine!
   *ultimate() {
@@ -3224,44 +3282,199 @@ export class Game {
         ctx.globalAlpha = 1
       } })
   }
-  addSword(x, fallDelay, startY = 30) {
+  addRingSword(mc, ringIdx, idx, theta0) {
     const g = this
     const len = 64
-    const h = this.addHazard({ shape: 'rect', x: x - 20, y: startY, w: 40, h: len, warn: fallDelay, dur: 3, dmg: 13, parry: 'destroy', landed: false, sx: x, sy: startY,
+    const hitW = 28
+    const ring = mc.rings[ringIdx]
+    const initTheta = theta0 + ring.rot
+    const initX = clamp(mc.x + Math.cos(initTheta) * ring.rx, 8, W - 8)
+    const initY = mc.y + Math.sin(initTheta) * ring.ry
+    const h = this.addHazard({
+      shape: 'rect',
+      x: initX - hitW * 0.5,
+      y: initY,
+      drawY: initY,
+      w: hitW,
+      h: len,
+      warn: 999,
+      dur: 4,
+      dmg: 13,
+      parry: 'destroy',
+      landed: false,
+      sx: initX,
+      sy: initY,
+      ringIdx,
+      idx,
+      theta0,
+      depth: Math.sin(initTheta),
+      layer: Math.sin(initTheta) < 0 ? 'back' : 'front',
+      swordState: 'orbit', // orbit -> lock -> fall -> landed
+      lockStart: 0,
+      lockDur: 0.54,
+      lockedX: initX,
+      lockedY: initY,
+      fallVy: 0,
+      lock: (targetRot, baseDur, ripple = 0) => {
+        const th = h.theta0 + targetRot
+        h.lockedX = clamp(mc.x + Math.cos(th) * ring.rx, 8, W - 8)
+        h.lockedY = mc.y + Math.sin(th) * ring.ry
+        h.depth = Math.sin(th)
+        h.layer = h.depth < 0 ? 'back' : 'front'
+        h.swordState = 'lock'
+        h.lockStart = h.t
+        h.lockDur = baseDur + ripple
+        h.warn = h.t + h.lockDur
+        h.dur = 3.6
+      },
       update: (h, dt) => {
-        if (h.t < h.warn) return
+        if (h.swordState === 'orbit') {
+          const th = h.theta0 + ring.rot
+          const sx = clamp(mc.x + Math.cos(th) * ring.rx, 8, W - 8)
+          const sy = mc.y + Math.sin(th) * ring.ry
+          h.sx = sx
+          h.sy = sy
+          h.x = sx - hitW * 0.5
+          h.y = sy
+          h.drawY = sy
+          h.h = len
+          h.depth = Math.sin(th)
+          h.layer = h.depth < 0 ? 'back' : 'front'
+          return
+        }
+        if (h.swordState === 'lock') {
+          const k = clamp((h.t - h.lockStart) / Math.max(0.01, h.lockDur), 0, 1)
+          const snap = Math.min(1, dt * 22)
+          h.sx = lerp(h.sx, h.lockedX, snap)
+          h.sy = lerp(h.sy, h.lockedY, snap)
+          // Subtle upward drawback right before launch for crisp anticipation
+          const pullback = Math.sin(k * Math.PI * 0.5) * 14
+          h.x = h.sx - hitW * 0.5
+          h.y = h.sy - pullback
+          h.drawY = h.y
+          h.h = len
+          if (h.t >= h.warn) {
+            h.swordState = 'fall'
+            h.sx = h.lockedX
+            h.x = h.sx - hitW * 0.5
+            h.fallVy = 1500
+          }
+          return
+        }
         if (!h.landed) {
-          h.vy = (h.vy || 320) + 5200 * dt
-          h.vy = Math.min(h.vy, 1750)
-          h.y += h.vy * dt
-          if (h.y + len >= GROUND + 18) {
-            h.y = GROUND + 18 - len
+          const prevY = h.drawY
+          h.fallVy = Math.min(h.fallVy + 14500 * dt, 4400)
+          const nextY = prevY + h.fallVy * dt
+          if (nextY + len >= GROUND + 18) {
+            const landY = GROUND + 18 - len
+            h.drawY = landY
+            h.y = prevY
+            h.h = len + Math.max(0, landY - prevY)
             h.landed = true
+            h.swordState = 'landed'
+            h.fallVy = 0
             h.landT = 0
             if (Math.random() < 0.45) g.sound.play('swordLand')
-            if (Math.random() < 0.38) g.vfx.spawnGroundScorch(x, 38, { primary: '#ff4d7a', secondary: '#8a0e32', ember: '#ffd166', dur: 0.75 })
-            if (Math.random() < 0.35) g.star(x, GROUND - 4, '#ffd0dc')
-            for (let i = 0; i < 3; i++) g.spark(x, GROUND, rand(-240, 240), rand(-340, -60), i % 2 ? '#ffd166' : '#ff4d7a', 0.3)
-            g.dust(x, GROUND)
+            if (Math.random() < 0.4) g.vfx.spawnGroundScorch(h.sx, 36, { primary: '#ff4d7a', secondary: '#8a0e32', ember: '#ffd166', dur: 0.72 })
+            if (Math.random() < 0.38) g.star(h.sx, GROUND - 4, '#ffd0dc')
+            for (let i = 0; i < 3; i++) g.spark(h.sx, GROUND, rand(-240, 240), rand(-340, -60), i % 2 ? '#ffd166' : '#ff4d7a', 0.3)
+            g.dust(h.sx, GROUND)
+          } else {
+            h.drawY = nextY
+            // Swept vertical hitbox so high-speed blades never tunnel through the player
+            h.y = prevY
+            h.h = len + Math.max(0, nextY - prevY)
           }
         } else {
           h.landT += dt
           h.harmless = true
+          h.y = h.drawY
+          h.h = len
           if (h.landT > 0.55) h.dead = true
         }
       },
       draw: (h, ctx) => {
-        const alpha = h.landed ? Math.max(0, 1 - h.landT / 0.55) : Math.min(1, h.t / 0.15)
-        drawSword(ctx, x, h.y, 0, len, alpha, !h.landed)
-        if (h.t < h.warn) {
-          const k = h.t / h.warn
+        const dy = h.drawY ?? h.y
+        const depthNorm = (h.depth + 1) * 0.5 // 0 = far back, 1 = front
+        const depthScale = h.swordState === 'fall' || h.swordState === 'landed' ? 1 : lerp(0.74, 1.12, depthNorm)
+        const depthAlpha = h.swordState === 'fall' || h.swordState === 'landed' ? 1 : lerp(0.76, 1.0, depthNorm)
+        const spawnK = clamp(h.t / 0.16, 0, 1)
+        const alpha = (h.landed ? Math.max(0, 1 - h.landT / 0.55) : spawnK) * depthAlpha
+
+        // Horizontal summon sigil socket on the ring while hovering/locking
+        if (h.swordState === 'orbit' || h.swordState === 'lock') {
+          const lockK = h.swordState === 'lock' ? clamp((h.t - h.lockStart) / Math.max(0.01, h.lockDur), 0, 1) : 0
+          const sigilR = (13 + lockK * 7) * depthScale * easeOut(spawnK)
+          ctx.save()
           ctx.globalCompositeOperation = 'lighter'
-          ctx.fillStyle = `rgba(255,42,85,${0.06 + k * 0.15})`
-          ctx.fillRect(x - 14, h.y + len, 28, GROUND - h.y - len)
-          ctx.globalCompositeOperation = 'source-over'
+          ctx.translate(h.sx, h.sy - 20 * depthScale)
+          ctx.scale(1, 0.34)
+          ctx.strokeStyle = h.swordState === 'lock' ? '#ffd166' : '#ff4d7a'
+          ctx.lineWidth = h.swordState === 'lock' ? 2.4 : 1.5
+          ctx.globalAlpha = alpha * (h.swordState === 'lock' ? 0.92 : 0.62)
+          ctx.beginPath(); ctx.arc(0, 0, sigilR, 0, TAU); ctx.stroke()
+          ctx.fillStyle = h.swordState === 'lock' ? 'rgba(255,220,140,0.45)' : 'rgba(255,60,110,0.28)'
+          ctx.beginPath(); ctx.arc(0, 0, sigilR * 0.65, 0, TAU); ctx.fill()
+          ctx.restore()
         }
-      } })
-    void h
+
+        // Sharp vertical laser telegraph + ground impact marker once this ring locks on
+        if (h.swordState === 'lock') {
+          const k = clamp((h.t - h.lockStart) / Math.max(0.01, h.lockDur), 0, 1)
+          const tipY = dy + len * depthScale
+          ctx.save()
+          ctx.globalCompositeOperation = 'lighter'
+          // Soft crimson warning corridor
+          const beamW = lerp(16, 5, k)
+          ctx.fillStyle = `rgba(255,42,85,${(0.07 + k * 0.16).toFixed(3)})`
+          ctx.fillRect(h.sx - beamW * 0.5, tipY, beamW, Math.max(0, GROUND - tipY))
+          // Crisp targeting sightline core
+          ctx.strokeStyle = k > 0.68 ? `rgba(255,232,168,${(0.45 + k * 0.5).toFixed(3)})` : `rgba(255,95,135,${(0.28 + k * 0.45).toFixed(3)})`
+          ctx.lineWidth = 1.2 + k * 1.4
+          ctx.beginPath(); ctx.moveTo(h.sx, tipY); ctx.lineTo(h.sx, GROUND); ctx.stroke()
+          // Ground landing ellipse marker
+          ctx.translate(h.sx, GROUND + 1)
+          ctx.scale(1, 0.32)
+          ctx.strokeStyle = k > 0.65 ? '#ffd166' : '#ff4d7a'
+          ctx.lineWidth = 2
+          ctx.globalAlpha = 0.35 + k * 0.6
+          const mr = lerp(18, 9, k)
+          ctx.beginPath(); ctx.arc(0, 0, mr, 0, TAU); ctx.stroke()
+          ctx.restore()
+        }
+
+        // Motion trail streak while plummeting
+        if (h.swordState === 'fall') {
+          ctx.save()
+          ctx.globalCompositeOperation = 'lighter'
+          const trailLen = clamp(h.fallVy * 0.075, 52, 260)
+          const gr = ctx.createLinearGradient(h.sx, dy - trailLen, h.sx, dy + len)
+          gr.addColorStop(0, 'rgba(255,42,85,0)')
+          gr.addColorStop(0.55, 'rgba(255,70,120,0.42)')
+          gr.addColorStop(1, 'rgba(255,230,240,0.85)')
+          ctx.fillStyle = gr
+          ctx.beginPath()
+          ctx.moveTo(h.sx - 2, dy - trailLen)
+          ctx.lineTo(h.sx + 2, dy - trailLen)
+          ctx.lineTo(h.sx + 7, dy + len * 0.85)
+          ctx.lineTo(h.sx - 7, dy + len * 0.85)
+          ctx.closePath()
+          ctx.fill()
+          ctx.restore()
+        }
+
+        // Draw the ornate gothic sword scaled by orbital depth
+        const bob = h.swordState === 'orbit' ? Math.sin(g.time * 4.2 + h.idx * 0.7 + h.ringIdx * 2.1) * 3 : 0
+        const jitterX = h.swordState === 'lock' ? Math.sin(g.time * 75 + h.idx * 13) * 1.4 : 0
+        const dropIn = (1 - easeOut(spawnK)) * -22
+        ctx.save()
+        ctx.translate(h.sx + jitterX, dy + bob + dropIn)
+        ctx.scale(depthScale, depthScale)
+        drawSword(ctx, 0, 0, 0, len, alpha, !h.landed)
+        ctx.restore()
+      },
+    })
+    return h
   }
   afterimage(e, color, life, opt = {}) {
     const isShig = e.spec.id === 'shigure'
@@ -3747,7 +3960,7 @@ export class Game {
             }
           } else {
             const mvx = h.vx || (prevX != null && h.x != null ? (h.x - prevX) / dt : 0)
-            const mvy = h.vy || (prevY != null && h.y != null ? (h.y - prevY) / dt : 0)
+            const mvy = h.vy || h.fallVy || (prevY != null && h.y != null ? (h.y - prevY) / dt : 0)
             if (Math.hypot(mvx, mvy) > 60) {
               for (const lt of [0.06, 0.12, 0.18, 0.23]) {
                 const pBox = { x: box.x + p.vx * lt * 0.4, y: box.y + p.vy * lt * 0.4, w: box.w, h: box.h }
@@ -3806,7 +4019,29 @@ export class Game {
     if (this.cutinData) { this.cutinData.t += rawDt; if (this.cutinData.t >= this.cutinData.dur) this.cutinData = null }
     if (this.skillBanner) { this.skillBanner.t += rawDt; if (this.skillBanner.t > 1.8) this.skillBanner = null }
     if (this.sayLine) { this.sayLine.t += rawDt; if (this.sayLine.t > 2.4) this.sayLine = null }
-    if (this.magicCircle) this.magicCircle.t += dt
+    if (this.magicCircle) {
+      const mc = this.magicCircle
+      mc.t += dt
+      const dtgt = mc.darkTarget || 0
+      if (dtgt > mc.dark) mc.dark = Math.min(dtgt, mc.dark + dt * 1.4)
+      else if (dtgt < mc.dark) mc.dark = Math.max(dtgt, mc.dark - dt * 1.8)
+      if (mc.rings) {
+        for (const ring of mc.rings) {
+          ring.flash = Math.max(0, ring.flash - dt * 2.2)
+          if (ring.state !== 'hidden') {
+            ring.appear = Math.min(1, ring.appear + dt * 4.5)
+          }
+          if (ring.state === 'forming' || ring.state === 'ready') {
+            ring.rot += ring.omega * dt
+          } else if (ring.state === 'locked' && ring.targetRot != null) {
+            ring.rot = lerp(ring.rot, ring.targetRot, Math.min(1, dt * 22))
+          } else if (ring.state === 'fired') {
+            ring.expand += dt * 0.42
+            ring.fade = Math.max(0, ring.fade - dt * 2.5)
+          }
+        }
+      }
+    }
     for (const m of this.mirrors) m.appear = Math.min(1, m.appear + dt * 3)
     if (this.mirrorDarkTarget > this.mirrorDark) {
       this.mirrorDark = Math.min(this.mirrorDarkTarget, this.mirrorDark + dt * 2.2)
@@ -3912,10 +4147,10 @@ export class Game {
     const mirrorLum = clamp((this.mirrorDark || 0) * 1.45, 0, 1)
     for (const m of this.mirrors) {
       ctx.globalAlpha = m.appear
-      drawMirror(ctx, m.x, m.y, 74, 120, m.glow, this.time, 0, mirrorLum)
+      drawMirror(ctx, m.x, m.y, 74, 120, m.glow, this.time, 0, mirrorLum, { seed: m.x * 0.013 })
       ctx.globalAlpha = 1
     }
-    if (this.magicCircle) this.drawMagicCircle(ctx, this.magicCircle)
+    if (this.magicCircle) this.drawMagicCircle(ctx, this.magicCircle, 'back')
     if (this.eclipseBell) this.drawCenterBell(ctx, this.eclipseBell)
     if (this.stage <= 0 && !this.zangetsu) this.drawShrineMoon(ctx, 945, 118, 64, 0.78)
     if (this.zangetsu) this.drawZangetsu(ctx, 'back')
@@ -3925,11 +4160,23 @@ export class Game {
     // shadows
     this.drawShadow(ctx, this.player.x, this.player.y, 26)
     if (this.boss && this.boss.visible && !this.boss.dead) this.drawShadow(ctx, this.boss.x, this.boss.y, 34)
-    // telegraphs (non-active)
-    for (const h of this.hazards) if (h.draw && h.t < h.warn) h.draw(h, ctx, this)
+    // telegraphs & back-half orbital blades (behind Vermilla)
+    const backTelegraphs = []
+    const frontTelegraphs = []
+    for (const h of this.hazards) {
+      if (!h.draw || h.t >= h.warn) continue
+      if (h.layer === 'front') frontTelegraphs.push(h)
+      else backTelegraphs.push(h)
+    }
+    if (backTelegraphs.length > 1 && this.magicCircle) backTelegraphs.sort((a, b) => (a.sy ?? a.y ?? 0) - (b.sy ?? b.y ?? 0))
+    for (const h of backTelegraphs) h.draw(h, ctx, this)
     // stylish chromatic-split velocity-stretched eased phantoms ("緩急＋幻影のかっこよさ"!)
     for (const a of this.afterimages) drawPhantom(ctx, a, this.time)
     if (this.boss) this.boss.drawSelf(ctx)
+    // front-half horizontal magic rings & front-half orbital blades (in front of Vermilla!)
+    if (this.magicCircle) this.drawMagicCircle(ctx, this.magicCircle, 'front')
+    if (frontTelegraphs.length > 1) frontTelegraphs.sort((a, b) => (a.sy ?? a.y ?? 0) - (b.sy ?? b.y ?? 0))
+    for (const h of frontTelegraphs) h.draw(h, ctx, this)
     this.player.draw(ctx)
     for (const h of this.hazards) if (h.draw && h.t >= h.warn) h.draw(h, ctx, this)
     this.vfx.drawForeground(ctx)
@@ -4042,7 +4289,8 @@ export class Game {
       const darkAmt = Math.max(
         this.eclipseBell ? (this.eclipseBell.dark || 0) : 0,
         this.ult ? (this.ult.dark || 0) : 0,
-        this.mirrorDark || 0
+        this.mirrorDark || 0,
+        this.magicCircle ? (this.magicCircle.dark || 0) * 0.75 : 0
       )
       const ambVis = clamp(1 - darkAmt * 1.15, 0, 1)
       if (ambVis > 0.01) {
@@ -4260,8 +4508,8 @@ export class Game {
     const tr = this.env.t
     for (const pt of this.portals) {
       const h = pt.hover || 0
-      const w = 270, ht = 395
-      const fw = w / 2, fh = ht / 2
+      const totalH = 438
+      const fh = totalH / 2
       const x = pt.x, y = pt.y + Math.sin(t * 2 + x * 0.01) * 2
 
       ctx.save()
@@ -4281,94 +4529,47 @@ export class Game {
       // Outer portal aura
       ctx.save()
       ctx.globalCompositeOperation = 'lighter'
-      glow(ctx, 0, 0, 260 + h * 50, pt.color, 0.22 + h * 0.3)
+      glow(ctx, 0, 0, 250 + h * 50, pt.color, 0.22 + h * 0.3)
       ctx.restore()
 
-      // Ornate gothic arched mirror portal
-      const arch = (pw, ph, tip) => {
-        ctx.beginPath()
-        ctx.moveTo(-pw, ph)
-        ctx.lineTo(-pw, -ph * 0.35)
-        ctx.quadraticCurveTo(-pw, -ph * 0.92, 0, -ph - tip)
-        ctx.quadraticCurveTo(pw, -ph * 0.92, pw, -ph * 0.35)
-        ctx.lineTo(pw, ph)
-        ctx.closePath()
-      }
-      arch(fw + 12, fh + 12, 34)
-      const fg = ctx.createLinearGradient(-fw, -fh - 26, fw, fh)
-      fg.addColorStop(0, '#3a2a54')
-      fg.addColorStop(0.35, h > 0.3 ? '#ffe090' : '#d4b46a')
-      fg.addColorStop(0.65, '#2b183a')
-      fg.addColorStop(1, '#e8c46a')
-      ctx.fillStyle = fg
-      ctx.fill()
-      ctx.strokeStyle = h > 0.3 ? pt.accent : 'rgba(245,228,184,0.85)'
-      ctx.lineWidth = 2 + h * 1.2
-      ctx.stroke()
-
-      // Clipped glass portal interior showing boss portrait reflection!
-      arch(fw, fh, 22)
-      ctx.fillStyle = '#0c0618'
-      ctx.fill()
-      ctx.save()
-      ctx.clip()
+      // Ornate Rococo Golden Swan & Rose Mirror Portal showing boss portrait reflection inside the oval glass
       const img = pt.portrait ? ASSETS.portrait[pt.portrait] : null
-      if (img) {
-        // cover the whole arch, keep the picture's proportions
-        const aspect = img.width / img.height
-        let dh = ht + 22
-        let dw = dh * aspect
-        if (dw < w) { dw = w; dh = dw / aspect }
-        ctx.globalAlpha = 0.88 + h * 0.12
-        ctx.drawImage(img, -dw / 2, -fh - 22, dw, dh)
-        // dim slightly when Noctia is away, brighten when she stands in front
-        ctx.globalAlpha = 1
-        ctx.fillStyle = `rgba(6,2,14,${0.22 * (1 - h)})`
-        ctx.fillRect(-fw, -fh - 30, w, ht + 40)
-      } else {
-        // Twin flame gradient for Boss Rush portal
-        const bg = ctx.createLinearGradient(-fw, -fh, fw, fh)
-        bg.addColorStop(0, '#2c1058')
-        bg.addColorStop(0.5, '#7a1238')
-        bg.addColorStop(1, '#1a0a24')
-        ctx.fillStyle = bg
-        ctx.fillRect(-fw, -fh - 20, w, ht + 30)
-        ctx.globalCompositeOperation = 'lighter'
-        glow(ctx, -18, -10, 56, '#8a4dff', 0.65 + h * 0.3)
-        glow(ctx, 18, 12, 56, '#ff2a55', 0.65 + h * 0.3)
-        drawClockFace(ctx, 0, -4, 42, t * 0.8, 0.75 + h * 0.25, '#ffd166', '#ff4a70')
-      }
-      // Sweeping glass shimmer
-      ctx.globalCompositeOperation = 'lighter'
-      ctx.fillStyle = 'rgba(255,255,255,0.1)'
-      const sx = ((t * 70 + x) % (w * 2.8)) - w * 1.4
-      ctx.beginPath()
-      ctx.moveTo(sx, -fh - 30); ctx.lineTo(sx + 30, -fh - 30)
-      ctx.lineTo(sx - 90, fh + 10); ctx.lineTo(sx - 120, fh + 10)
-      ctx.closePath(); ctx.fill()
-      ctx.restore()
+      drawMirror(ctx, 0, -6, 0, 0, 0, t, 0, 0.32 + h * 0.52, {
+        totalH,
+        portrait: img,
+        portraitAlpha: 0.90 + h * 0.10,
+        dimOverlay: 0.20 * (1 - h),
+        glassSheen: false,
+        shimmerAlpha: 0.13 + h * 0.08,
+        accentGlow: 0.16 + h * 0.65,
+        accentColor: pt.accent,
+        auraColor: pt.color,
+        auraAlpha: 0.14 + h * 0.22,
+        haloScale: 1.04 + h * 0.14,
+        seed: pt.x * 0.01,
+      })
 
       // Nameplate under the mirror (the top of the screen holds the practice HUD)
       ctx.textAlign = 'center'
       ctx.font = font(20, 800)
       ctx.lineWidth = 5
       ctx.strokeStyle = 'rgba(8,3,16,0.92)'
-      ctx.strokeText(tr(pt.labelKey), 0, fh + 46)
+      ctx.strokeText(tr(pt.labelKey), 0, fh + 24)
       ctx.fillStyle = h > 0.3 ? '#ffffff' : '#e9dcff'
-      ctx.fillText(tr(pt.labelKey), 0, fh + 46)
+      ctx.fillText(tr(pt.labelKey), 0, fh + 24)
 
-      // Interactive prompt when Noctia stands in front of the mirror!
+      // Interactive prompt when Noctia stands in front of the mirror (floats cleanly above the crown, clear of Noctia & key chips)
       if (h > 0.1) {
         const bob = Math.sin(t * 7) * 4
         ctx.globalAlpha = h
-        ctx.fillStyle = 'rgba(12,4,22,0.88)'
-        roundRect(ctx, -110, -fh + 6 + bob, 220, 34, 4); ctx.fill()
+        ctx.fillStyle = 'rgba(12,4,22,0.9)'
+        roundRect(ctx, -95, -fh - 46 + bob, 190, 32, 4); ctx.fill()
         ctx.strokeStyle = pt.accent
         ctx.lineWidth = 1.6
         ctx.stroke()
-        ctx.font = font(15, 700)
+        ctx.font = font(14, 700)
         ctx.fillStyle = '#ffd166'
-        ctx.fillText(tr('portalEnter'), 0, -fh + 29 + bob)
+        ctx.fillText(tr('portalEnter'), 0, -fh - 25 + bob)
       }
       ctx.restore()
     }
@@ -4533,47 +4734,126 @@ export class Game {
     }
     ctx.restore()
   }
-  drawMagicCircle(ctx, m) {
-    const k = Math.min(1, m.t * 2)
-    // Stained-glass Prism Wings in the upper corners casting rainbow laser beams during Rain of Blades (Image 2 bottom-right!)
-    drawPrismWing(ctx, 130, 145, 1, 1.15 * k, this.time, k * 0.9)
-    drawPrismWing(ctx, W - 130, 145, -1, 1.15 * k, this.time, k * 0.9)
-    ctx.save()
-    ctx.globalCompositeOperation = 'lighter'
-    ctx.globalAlpha = k * 0.35
-    for (const [wx, dir] of [[155, 1], [W - 155, -1]]) {
-      for (let i = 0; i < 3; i++) {
-        ctx.strokeStyle = i === 0 ? '#ffd166' : i === 1 ? '#ff4a80' : '#7fe8ff'
-        ctx.lineWidth = 4 - i
+  drawMagicCircle(ctx, m, layer = 'back') {
+    const k = Math.min(1, m.t * 2.2)
+    const isBack = layer === 'back'
+
+    if (isBack) {
+      // Subtle atmospheric dim so the 3 glowing horizontal rings & crimson blades stand out crisply
+      if (m.dark > 0.005) {
+        ctx.fillStyle = `rgba(6,2,16,${clamp(m.dark, 0, 0.45)})`
+        ctx.fillRect(-200, -160, W + 400, H + 320)
+      }
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      // Warm crimson-gold halo centered behind Vermilla's torso
+      glow(ctx, m.x, m.y, 185 * k, '#ff2a55', 0.28 * k)
+      glow(ctx, m.x, m.y, 102 * k, '#ffd166', 0.22 * k)
+      // Delicate horizontal gothic hexagram filigree beneath the inner ring
+      const innerFade = m.rings && m.rings[0] ? m.rings[0].fade : 1
+      if (innerFade > 0.02) {
+        ctx.save()
+        ctx.translate(m.x, m.y)
+        ctx.scale(1, 0.22)
+        ctx.rotate(m.t * 0.35)
+        ctx.strokeStyle = '#ffd166'
+        ctx.lineWidth = 2.0
+        ctx.globalAlpha = 0.28 * k * innerFade
+        const hr = 148 * k
         ctx.beginPath()
-        ctx.moveTo(wx, 155)
-        ctx.lineTo(wx + dir * (380 + i * 240), GROUND + 20)
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * TAU
+          const b = ((i + 2) / 6) * TAU
+          ctx.moveTo(Math.cos(a) * hr, Math.sin(a) * hr)
+          ctx.lineTo(Math.cos(b) * hr, Math.sin(b) * hr)
+        }
+        ctx.stroke()
+        ctx.restore()
+      }
+      ctx.restore()
+    }
+
+    if (!m.rings || !m.rings.length) return
+
+    // Draw the 3 concentric horizontal orbital rings split cleanly across back (PI..TAU) and front (0..PI)
+    const order = isBack ? [2, 1, 0] : [0, 1, 2]
+    const a0 = isBack ? Math.PI : 0
+    const a1 = isBack ? TAU : Math.PI
+    const layerAlpha = isBack ? 0.66 : 0.96
+    const ringColors = [
+      { outer: '#ffd166', inner: '#ff2a55', glow: '#ff4d7a' },
+      { outer: '#ffb4c8', inner: '#ff2a55', glow: '#d6234a' },
+      { outer: '#d6a4ff', inner: '#ff2a55', glow: '#9d4edd' },
+    ]
+
+    ctx.save()
+    ctx.translate(m.x, m.y)
+    ctx.globalCompositeOperation = 'lighter'
+
+    for (const rIdx of order) {
+      const ring = m.rings[rIdx]
+      if (!ring || ring.state === 'hidden' || ring.fade <= 0.01) continue
+      const app = easeOut(clamp(ring.appear, 0, 1))
+      const sc = app * ring.expand
+      const rx = ring.rx * sc
+      const ry = ring.ry * sc
+      const locked = ring.state === 'locked'
+      const pulse = locked ? 0.85 + 0.15 * Math.sin(this.time * 28) : 1
+      const baseA = ring.fade * app * layerAlpha * pulse
+      const col = ringColors[rIdx]
+
+      // Soft ribbon glow along the orbital band
+      ctx.strokeStyle = locked ? '#ffd166' : col.glow
+      ctx.lineWidth = (locked ? 12 : 7.5) * (isBack ? 0.82 : 1.05)
+      ctx.globalAlpha = baseA * (locked ? 0.34 : 0.16)
+      ctx.beginPath()
+      ctx.ellipse(0, 0, rx, ry, 0, a0, a1)
+      ctx.stroke()
+
+      // Primary ornate outer orbital rim
+      ctx.strokeStyle = locked ? '#fff2c2' : col.outer
+      ctx.lineWidth = (locked ? 3.2 : 2.1) * (isBack ? 0.85 : 1.08)
+      ctx.globalAlpha = baseA * (locked ? 0.96 : 0.78)
+      ctx.beginPath()
+      ctx.ellipse(0, 0, rx, ry, 0, a0, a1)
+      ctx.stroke()
+
+      // Twin inner filigree ellipse
+      ctx.strokeStyle = locked ? '#ff4d7a' : col.inner
+      ctx.lineWidth = locked ? 2.0 : 1.3
+      ctx.globalAlpha = baseA * (locked ? 0.88 : 0.58)
+      ctx.beginPath()
+      ctx.ellipse(0, 0, rx * 0.94, ry * 0.94, 0, a0, a1)
+      ctx.stroke()
+
+      // Rotating gothic rune ticks along the visible half-ellipse so horizontal orbital motion reads immediately
+      const ticks = ring.count * 2
+      ctx.strokeStyle = locked ? '#ffe6a8' : '#ffd166'
+      ctx.lineWidth = locked ? 1.8 : 1.2
+      ctx.globalAlpha = baseA * (locked ? 0.85 : 0.52)
+      ctx.beginPath()
+      for (let i = 0; i < ticks; i++) {
+        const th = ring.rot + (i / ticks) * TAU
+        const s = Math.sin(th)
+        if (isBack ? s >= 0 : s < 0) continue
+        const c = Math.cos(th)
+        const innerK = i % 2 === 0 ? 0.9 : 0.94
+        ctx.moveTo(c * rx * innerK, s * ry * innerK)
+        ctx.lineTo(c * rx * 1.02, s * ry * 1.02)
+      }
+      ctx.stroke()
+
+      // Lock-on & formation burst flash halo
+      if (ring.flash > 0.02) {
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 4 + ring.flash * 5
+        ctx.globalAlpha = ring.flash * ring.fade * layerAlpha * 0.72
+        ctx.beginPath()
+        ctx.ellipse(0, 0, rx * (1 + (1 - ring.flash) * 0.04), ry * (1 + (1 - ring.flash) * 0.04), 0, a0, a1)
         ctx.stroke()
       }
     }
-    ctx.restore()
 
-    // Ornate spinning crimson-gold rune circle above Vermilla
-    ctx.save()
-    ctx.translate(m.x, m.y)
-    ctx.scale(1, 0.36)
-    ctx.globalCompositeOperation = 'lighter'
-    ctx.globalAlpha = k
-    ctx.strokeStyle = '#ffd166'
-    ctx.lineWidth = 3
-    ctx.rotate(m.t * 1.3)
-    ctx.beginPath(); ctx.arc(0, 0, 132 * k, 0, TAU); ctx.stroke()
-    ctx.strokeStyle = '#ff2a55'
-    ctx.lineWidth = 2.5
-    ctx.beginPath(); ctx.arc(0, 0, 108 * k, 0, TAU); ctx.stroke()
-    ctx.beginPath()
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * TAU
-      const b = ((i + 2) / 6) * TAU
-      ctx.moveTo(Math.cos(a) * 108 * k, Math.sin(a) * 108 * k)
-      ctx.lineTo(Math.cos(b) * 108 * k, Math.sin(b) * 108 * k)
-    }
-    ctx.stroke()
     ctx.restore()
     ctx.globalAlpha = 1
   }
@@ -4608,7 +4888,7 @@ export class Game {
       ctx.stroke()
       ctx.restore()
 
-      // Luminous Gothic Arched Mirrors shining vividly out of the pitch-black darkness!
+      // Luminous Ornate Rococo Standing Mirrors shining vividly out of the pitch-black darkness!
       if (!u.shattered && u.standingMirrors && u.standingMirrors.length) {
         const appear = clamp((u.t - 0.1) * 1.45, 0, 1)
         for (const sm of u.standingMirrors) {
@@ -4617,12 +4897,12 @@ export class Game {
           const bobY = Math.sin(this.time * 1.5 + sm.seed * 8) * 6
           ctx.save()
           ctx.globalAlpha = appear
-          drawMirror(ctx, sm.x + jitterX, sm.y + bobY, sm.w, sm.h, fl, this.time, conv * 0.9, 1.0)
+          drawMirror(ctx, sm.x + jitterX, sm.y + bobY, sm.w, sm.h, fl, this.time, conv * 0.9, 1.0, { seed: sm.seed })
           ctx.restore()
         }
       }
 
-      // Giant faceted floating mirror shards blazing brightly in the dark with Vermilla's eyes!
+      // Floating Ornate Rococo Mirrors blazing brightly across the pitch-black sky with Vermilla's reflection!
       if (!u.shattered) {
         for (let idx = 0; idx < u.panels.length; idx++) {
           const pn = u.panels[idx]
@@ -4631,91 +4911,34 @@ export class Game {
           const alpha = Math.min(1, u.t * 1.45)
           const jx = conv > 0.2 ? Math.sin(this.time * 72 + pn.seed * 23) * conv * 4.5 : 0
           const jy = conv > 0.2 ? Math.cos(this.time * 64 + pn.seed * 17) * conv * 3.5 : 0
-          const r = pn.r
+          const totalH = pn.r * 1.85
+          const eyeShiftX = idx % 2 === 1 ? 0.22 : (idx % 2 === 0 && idx > 0 ? -0.22 : 0)
 
           ctx.save()
-          ctx.translate(pn.x + jx, pn.y + jy + Math.sin(this.time * 1.8 + pn.seed * 6) * 7)
-
-          // Tight, focused moonlight & crimson glow around each mirror so the space between mirrors stays pitch-black!
-          ctx.save()
-          ctx.globalCompositeOperation = 'lighter'
           ctx.globalAlpha = alpha
-          glow(ctx, 0, 0, r * (1.48 + fl * 0.42), fl > 0.18 ? '#ff3a72' : '#b8b4ff', 0.24 + fl * 0.28)
-          glow(ctx, 0, 0, r * (1.08 + fl * 0.22), fl > 0.18 ? '#ffe2ee' : '#f2f4ff', 0.22 + fl * 0.26)
-          ctx.restore()
-
-          ctx.rotate(pn.a)
-          ctx.globalAlpha = alpha
-
-          // Faceted angular mirror shard polygon helper (reused for clip + illuminated outer rim!)
-          const traceShard = () => {
-            ctx.beginPath()
-            ctx.moveTo(-r * 0.22, -r * 0.88)
-            ctx.lineTo(r * 0.85, -r * 0.34)
-            ctx.lineTo(r * 0.62, r * 0.72)
-            ctx.lineTo(-r * 0.38, r * 0.86)
-            ctx.lineTo(-r * 0.92, r * 0.08)
-            ctx.closePath()
-          }
-          traceShard()
-
-          ctx.fillStyle = '#140c28'
-          ctx.fill()
-
-          ctx.save()
-          ctx.clip()
-          if (pv) {
-            const zoom = idx === 0 ? 1.15 : 1.75
-            const dw = r * 2.6 * zoom
-            const dh = dw * (pv.height / pv.width)
-            const eyeShiftX = idx % 2 === 1 ? r * 0.35 : idx % 2 === 0 && idx > 0 ? -r * 0.35 : 0
-            ctx.drawImage(pv, -dw / 2 + eyeShiftX, -dh * 0.42, dw, dh)
-          }
-          // Bright mirror silver sheen & sweeping moonlight reflection inside the glass
-          const sheen = ctx.createLinearGradient(-r, -r, r, r)
-          sheen.addColorStop(0, `rgba(235,240,255,${0.36 + fl * 0.25})`)
-          sheen.addColorStop(0.42, 'rgba(255,255,255,0.06)')
-          sheen.addColorStop(0.54, `rgba(255,255,255,${0.44 + fl * 0.3})`)
-          sheen.addColorStop(1, `rgba(255,60,115,${0.26 + fl * 0.3})`)
-          ctx.fillStyle = sheen
-          ctx.fillRect(-r, -r, r * 2, r * 2)
-
-          // Dynamic sweeping reflection band across the mirror face
-          ctx.globalCompositeOperation = 'lighter'
-          const sweepX = (((this.time * 95 + pn.seed * 340) % (r * 3.8)) - r * 1.9)
-          ctx.fillStyle = `rgba(255,250,255,${0.24 + fl * 0.3})`
-          ctx.beginPath()
-          ctx.moveTo(sweepX, -r * 1.2)
-          ctx.lineTo(sweepX + r * 0.26, -r * 1.2)
-          ctx.lineTo(sweepX - r * 0.35, r * 1.2)
-          ctx.lineTo(sweepX - r * 0.61, r * 1.2)
-          ctx.closePath()
-          ctx.fill()
-
-          // Crisp hairline cracks fracturing across each mirror glass as the final shatter converges!
-          if (conv > 0.05) {
-            ctx.strokeStyle = 'rgba(255,245,252,0.88)'
-            ctx.lineWidth = 1.4 + conv * 0.9
-            ctx.beginPath()
-            for (let c = 0; c < 6; c++) {
-              const ca = c * 1.05 + pn.seed * 3
-              ctx.moveTo(0, 0)
-              ctx.lineTo(Math.cos(ca) * r * 0.52 * conv, Math.sin(ca) * r * 0.52 * conv)
-              ctx.lineTo(Math.cos(ca + 0.16) * r * 0.95 * conv, Math.sin(ca + 0.16) * r * 0.95 * conv)
+          drawMirror(
+            ctx,
+            pn.x + jx,
+            pn.y + jy + Math.sin(this.time * 1.8 + pn.seed * 6) * 7,
+            0,
+            0,
+            fl,
+            this.time,
+            conv * 0.95,
+            1.0,
+            {
+              totalH,
+              rot: pn.a,
+              portrait: pv,
+              portraitAlpha: 0.92,
+              portraitZoom: idx === 0 ? 1.12 : 1.45,
+              portraitShiftX: eyeShiftX,
+              portraitShiftY: -0.05,
+              glassSheen: true,
+              haloScale: 1.24 + fl * 0.26,
+              seed: pn.seed,
             }
-            ctx.stroke()
-          }
-          ctx.restore()
-
-          // Blazing illuminated mirror rim around the shard polygon (silver-white bevel + crimson-silver bloom!)
-          traceShard()
-          ctx.globalCompositeOperation = 'lighter'
-          ctx.strokeStyle = fl > 0.15 ? `rgba(255,60,120,${0.72 + fl * 0.28})` : 'rgba(215,205,255,0.68)'
-          ctx.lineWidth = 7 + fl * 5
-          ctx.stroke()
-          ctx.strokeStyle = '#ffffff'
-          ctx.lineWidth = 2.4 + fl * 1.2
-          ctx.stroke()
+          )
           ctx.restore()
         }
       }

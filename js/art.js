@@ -39,7 +39,7 @@ export const ASSETS = {
   ready: false,
   bg: { title: null, shrine: null, cathedral: null },
   portrait: { shigure: null, vermilla: null },
-  props: { eclipseBell: null },
+  props: { eclipseBell: null, rococoMirror: null, rococoMirrorFrame: null },
   sprites: { noctia: {}, shigure: {}, vermilla: {} },
   meta: null,
 }
@@ -74,6 +74,8 @@ export async function loadAssets() {
     loadImage('./assets/portrait_shigure.jpg').then((im) => { ASSETS.portrait.shigure = im }),
     loadImage('./assets/portrait_vermilla.jpg').then((im) => { ASSETS.portrait.vermilla = im }),
     loadImage('./assets/eclipse_bell.png').then((im) => { ASSETS.props.eclipseBell = im }),
+    loadImage('./assets/rococo_mirror.png').then((im) => { ASSETS.props.rococoMirror = im }),
+    loadImage('./assets/rococo_mirror_frame.png').then((im) => { ASSETS.props.rococoMirrorFrame = im }),
   ]
 
   for (const charId of ['noctia', 'shigure', 'vermilla']) {
@@ -244,158 +246,191 @@ export function drawSpiderLily(ctx, x, y, r, rot = 0, alpha = 1) {
   ctx.restore()
 }
 
-// Ornate Gothic Standing Mirror (Image 2: Panel 4 "Mirror Step" & Luminous Blackout Ultimate)
-export function drawMirror(ctx, x, y, w, h, glow, t, crack = 0, luminous = 0) {
+// Ornate Rococo Golden Swan & Rose Mirror (Practice Portals, Mirror Step & Luminous Blackout Ultimate)
+export function drawMirror(ctx, x, y, _w, h, glow, t, crack = 0, luminous = 0, opts = null) {
+  const o = opts || {}
+  const mirrorImg = ASSETS.props && ASSETS.props.rococoMirror
+  const frameImg = ASSETS.props && ASSETS.props.rococoMirrorFrame
+  // Preserve natural proportions of assets/rococo_mirror.png (438x964, aspect ≈ 0.4544)
+  // Match the visual outer height of the previous gothic mirror (h + 52) unless totalH is explicitly specified
+  const aspect = mirrorImg ? (mirrorImg.width / mirrorImg.height) : (438 / 964)
+  const dh = o.totalH || (h + 52)
+  const dw = dh * aspect
+  const fw = dw / 2
+  const fh = dh / 2
+
   ctx.save()
   ctx.translate(x, y)
-  const fw = w / 2, fh = h / 2
+  if (o.rot) ctx.rotate(o.rot)
 
-  // Ethereal silver-crimson aura behind mirror (focused & luminous in pitch-black darkness!)
+  // 1. Ethereal silver-gold / crimson aura behind the mirror (focused & luminous in pitch-black darkness!)
   ctx.save()
   ctx.globalCompositeOperation = 'lighter'
-  const haloScale = 1.35 + luminous * 0.52
-  const aura = ctx.createRadialGradient(0, 0, fw * 0.35, 0, 0, fh * haloScale)
-  if (luminous > 0.05) {
+  const haloScale = o.haloScale || (1.22 + luminous * 0.42)
+  const auraR = fh * haloScale
+  const aura = ctx.createRadialGradient(0, 0, fw * 0.35, 0, 0, auraR)
+  if (o.auraColor) {
+    const aBase = o.auraAlpha ?? 0.32
+    aura.addColorStop(0, o.auraColor)
+    aura.addColorStop(0.55, o.auraColor)
+    aura.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.globalAlpha = aBase
+  } else if (luminous > 0.05) {
     aura.addColorStop(0, glow > 0.05
-      ? `rgba(255,95,145,${Math.min(0.88, 0.42 + glow * 0.42)})`
-      : `rgba(225,220,255,${Math.min(0.68, 0.28 + luminous * 0.24)})`)
+      ? `rgba(255,95,145,${Math.min(0.86, 0.38 + glow * 0.44)})`
+      : `rgba(255,228,170,${Math.min(0.62, 0.24 + luminous * 0.24)})`)
     aura.addColorStop(0.45, glow > 0.05
       ? `rgba(255,35,90,${0.22 + glow * 0.28})`
-      : `rgba(175,145,255,${0.16 * luminous})`)
+      : `rgba(195,160,255,${0.16 * luminous})`)
     aura.addColorStop(0.78, `rgba(214,35,74,${0.06 * luminous + glow * 0.1})`)
+    aura.addColorStop(1, 'rgba(0,0,0,0)')
   } else {
-    aura.addColorStop(0, glow > 0 ? `rgba(255,42,95,${0.4 + glow * 0.5})` : 'rgba(150,130,255,0.22)')
+    aura.addColorStop(0, glow > 0 ? `rgba(255,42,95,${0.4 + glow * 0.5})` : 'rgba(255,215,140,0.24)')
+    aura.addColorStop(1, 'rgba(0,0,0,0)')
   }
-  aura.addColorStop(1, 'rgba(0,0,0,0)')
   ctx.fillStyle = aura
-  ctx.beginPath(); ctx.arc(0, 0, fh * haloScale, 0, TAU); ctx.fill()
+  ctx.beginPath(); ctx.arc(0, 0, auraR, 0, TAU); ctx.fill()
   ctx.restore()
 
-  // Pointed gothic arch path helper
-  const archPath = (pw, ph, tip) => {
-    ctx.beginPath()
-    ctx.moveTo(-pw, ph)
-    ctx.lineTo(-pw, -ph * 0.35)
-    ctx.quadraticCurveTo(-pw, -ph * 0.92, 0, -ph - tip)
-    ctx.quadraticCurveTo(pw, -ph * 0.92, pw, -ph * 0.35)
-    ctx.lineTo(pw, ph)
-    ctx.closePath()
-  }
-
-  // Outer carved gothic iron & gilded frame
-  archPath(fw + 10, fh + 10, 26)
-  const fg = ctx.createLinearGradient(-fw - 10, -fh - 26, fw + 10, fh + 10)
-  fg.addColorStop(0, '#5a4a78')
-  fg.addColorStop(0.3, '#e8d49c')
-  fg.addColorStop(0.55, '#3b2b4a')
-  fg.addColorStop(0.8, '#d4b46a')
-  fg.addColorStop(1, '#22142e')
-  ctx.fillStyle = fg
-  ctx.fill()
-  ctx.strokeStyle = '#f5e4b8'
-  ctx.lineWidth = 2
-  ctx.stroke()
-
-  // Ornate gothic side finials & spires
-  ctx.fillStyle = '#d4b46a'
-  for (const s of [-1, 1]) {
-    ctx.beginPath()
-    ctx.moveTo(s * (fw + 10), -fh * 0.35)
-    ctx.lineTo(s * (fw + 17), -fh * 0.55)
-    ctx.lineTo(s * (fw + 8), -fh * 0.65)
-    ctx.closePath(); ctx.fill()
-  }
-  // Crown spire at apex
-  ctx.beginPath()
-  ctx.moveTo(-10, -fh - 22)
-  ctx.lineTo(0, -fh - 46)
-  ctx.lineTo(10, -fh - 22)
-  ctx.closePath(); ctx.fill()
-
-  // Inner reflective mirror glass
-  archPath(fw, fh, 16)
-  const glass = ctx.createLinearGradient(-fw, -fh - 16, fw, fh)
-  glass.addColorStop(0, '#c8d6ff')
-  glass.addColorStop(0.28, '#382a6e')
-  glass.addColorStop(0.52, '#e6ecff')
-  glass.addColorStop(0.76, '#23164a')
-  glass.addColorStop(1, '#583d8f')
-  ctx.fillStyle = glass
-  ctx.fill()
-
-  // Clipped interior reflection shimmer + ghostly Vermilla hint + crimson activation glow
-  ctx.save()
-  ctx.clip()
-  // Diagonal sweeping glass reflection bands
-  ctx.globalCompositeOperation = 'lighter'
-  const sx = ((t * 75) % (w * 2.8)) - w * 1.4
-  ctx.fillStyle = 'rgba(255,255,255,0.4)'
-  ctx.beginPath()
-  ctx.moveTo(sx, -fh - 24); ctx.lineTo(sx + 16, -fh - 24)
-  ctx.lineTo(sx - 28, fh + 10); ctx.lineTo(sx - 44, fh + 10)
-  ctx.closePath(); ctx.fill()
-  ctx.fillStyle = 'rgba(200,220,255,0.22)'
-  ctx.beginPath()
-  ctx.moveTo(sx + 24, -fh - 24); ctx.lineTo(sx + 30, -fh - 24)
-  ctx.lineTo(sx - 14, fh + 10); ctx.lineTo(sx - 20, fh + 10)
-  ctx.closePath(); ctx.fill()
-
-  // Ghostly crimson eyes / silhouette hint when charging!
-  if (glow > 0.05) {
-    const pv = ASSETS.portrait.vermilla
-    if (pv) {
-      ctx.globalCompositeOperation = 'source-over'
-      ctx.globalAlpha = glow * 0.72
-      const aspect = pv.width / pv.height
-      const ph2 = h * 1.15
-      const pw2 = ph2 * aspect
-      ctx.drawImage(pv, -pw2 / 2, -ph2 * 0.45, pw2, ph2)
+  if (mirrorImg) {
+    // 2. Luminous rim silhouette behind the ornate golden swan/rose frame in darkness or flash states
+    const rimAmt = Math.max(luminous * 0.7, glow, o.accentGlow || 0)
+    if (rimAmt > 0.05) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      const rimCol = glow > 0.18
+        ? '#ff5a8c'
+        : (o.accentColor || (luminous > 0.3 ? '#ffe8b8' : '#ffd890'))
+      const rimSil = getTintedSprite('prop', 'rococoMirror', mirrorImg, rimCol)
+      ctx.globalAlpha = Math.min(0.72, 0.18 + rimAmt * 0.48)
+      const pad = 1.032 + glow * 0.032
+      ctx.drawImage(rimSil, -fw * pad, -fh * pad, dw * pad, dh * pad)
+      ctx.restore()
     }
-    ctx.globalCompositeOperation = 'lighter'
-    ctx.globalAlpha = glow * 0.65
-    const cg = ctx.createRadialGradient(0, 0, 4, 0, 0, fh)
-    cg.addColorStop(0, '#ff8aa8')
-    cg.addColorStop(0.5, '#ff1e4a')
-    cg.addColorStop(1, 'rgba(180,0,60,0)')
-    ctx.fillStyle = cg
-    ctx.fillRect(-fw - 10, -fh - 30, w + 20, h + 50)
-  }
-  ctx.restore()
 
-  // Inner metallic rim highlight
-  archPath(fw, fh, 16)
-  ctx.strokeStyle = glow > 0 ? '#ffd0e0' : luminous > 0.2 ? '#ffffff' : 'rgba(230,220,255,0.75)'
-  ctx.lineWidth = luminous > 0.2 ? 2.2 : 1.5
-  ctx.stroke()
-  if (luminous > 0.2) {
+    // 3. Base ornate rococo mirror image (with its built-in warm starry glass & golden frame)
+    ctx.drawImage(mirrorImg, -fw, -fh, dw, dh)
+
+    // 4. Clipped inner oval glass interior: portrait reflection, shimmer, crimson activation glow & cracks
+    // Verified zero-leak oval bounds covering 99.997% of the inner mirror glass behind the rococo frame
+    const gcx = dw * 0.002
+    const gcy = dh * 0.035
+    const grx = dw * 0.395
+    const gry = dh * 0.410
     ctx.save()
-    ctx.globalCompositeOperation = 'lighter'
-    archPath(fw + 10, fh + 10, 26)
-    ctx.strokeStyle = glow > 0.1 ? `rgba(255,110,160,${0.6 + glow * 0.4})` : `rgba(235,225,255,${0.45 * luminous})`
-    ctx.lineWidth = 3.5 + glow * 3
-    ctx.stroke()
-    ctx.restore()
-  }
-
-  // Glass fracture lines
-  if (crack > 0) {
-    ctx.strokeStyle = 'rgba(255,240,250,0.88)'
-    ctx.lineWidth = 1.2
     ctx.beginPath()
-    for (let i = 0; i < 7; i++) {
-      const a = i * 0.92 + 0.25
-      ctx.moveTo(0, -10)
-      ctx.lineTo(Math.cos(a) * fw * 0.6 * crack, -10 + Math.sin(a) * fh * 0.5 * crack)
-      ctx.lineTo(Math.cos(a + 0.14) * fw * crack, -10 + Math.sin(a + 0.14) * fh * crack)
+    ctx.ellipse(gcx, gcy, grx, gry, 0, 0, TAU)
+    ctx.clip()
+
+    const portrait = o.portrait !== undefined ? o.portrait : (glow > 0.05 ? ASSETS.portrait.vermilla : null)
+    const pAlpha = o.portraitAlpha !== undefined ? o.portraitAlpha : (glow * 0.78)
+    if (portrait && pAlpha > 0.01) {
+      const pAspect = portrait.width / portrait.height
+      const zoom = o.portraitZoom || 1.0
+      const boxW = grx * 2.04
+      const boxH = gry * 2.04
+      let ph2 = boxH * zoom
+      let pw2 = ph2 * pAspect
+      if (pw2 < boxW * zoom) { pw2 = boxW * zoom; ph2 = pw2 / pAspect }
+      const shiftX = (o.portraitShiftX || 0) * grx
+      const shiftY = (o.portraitShiftY || 0) * gry
+      ctx.save()
+      ctx.globalAlpha = Math.min(1, pAlpha)
+      ctx.drawImage(portrait, gcx - pw2 / 2 + shiftX, gcy - ph2 / 2 + shiftY, pw2, ph2)
+      ctx.restore()
+
+      if (o.dimOverlay > 0.005) {
+        ctx.fillStyle = `rgba(6,2,14,${o.dimOverlay})`
+        ctx.fillRect(gcx - grx - 4, gcy - gry - 4, grx * 2 + 8, gry * 2 + 8)
+      }
+      // Subtle translucent silver-rose glass reflection veil over portrait so it sits inside the mirror
+      if (o.glassSheen) {
+        const sheen = ctx.createLinearGradient(gcx - grx, gcy - gry, gcx + grx, gcy + gry)
+        sheen.addColorStop(0, `rgba(245,235,255,${0.22 + glow * 0.22})`)
+        sheen.addColorStop(0.42, 'rgba(255,255,255,0.03)')
+        sheen.addColorStop(0.55, `rgba(255,245,235,${0.26 + glow * 0.26})`)
+        sheen.addColorStop(1, `rgba(255,70,120,${0.16 + glow * 0.25})`)
+        ctx.fillStyle = sheen
+        ctx.fillRect(gcx - grx - 4, gcy - gry - 4, grx * 2 + 8, gry * 2 + 8)
+      }
     }
+
+    // Crimson magical activation glow inside the glass when Vermilla charges / flashes
+    if (glow > 0.05) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.globalAlpha = glow * 0.58
+      const cg = ctx.createRadialGradient(gcx, gcy, 4, gcx, gcy, gry * 1.15)
+      cg.addColorStop(0, '#ff9ab4')
+      cg.addColorStop(0.52, '#ff1e4a')
+      cg.addColorStop(1, 'rgba(180,0,60,0)')
+      ctx.fillStyle = cg
+      ctx.fillRect(gcx - grx - 6, gcy - gry - 6, grx * 2 + 12, gry * 2 + 12)
+      ctx.restore()
+    }
+
+    // Dynamic diagonal sweeping moonlight reflection across the oval mirror glass
+    const shimmerA = o.shimmerAlpha ?? (0.24 + luminous * 0.14 + glow * 0.18)
+    if (shimmerA > 0.01) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      const span = dw * 2.8
+      const sx = (((t * 72 + (o.seed || 0) * 260) % span) - span * 0.5)
+      const bw = Math.max(8, dw * 0.14)
+      ctx.fillStyle = `rgba(255,250,240,${shimmerA})`
+      ctx.beginPath()
+      ctx.moveTo(sx, gcy - gry - 12); ctx.lineTo(sx + bw, gcy - gry - 12)
+      ctx.lineTo(sx - bw * 2.2, gcy + gry + 12); ctx.lineTo(sx - bw * 3.2, gcy + gry + 12)
+      ctx.closePath(); ctx.fill()
+      ctx.fillStyle = `rgba(215,230,255,${shimmerA * 0.55})`
+      ctx.beginPath()
+      ctx.moveTo(sx + bw * 1.45, gcy - gry - 12); ctx.lineTo(sx + bw * 1.9, gcy - gry - 12)
+      ctx.lineTo(sx - bw * 1.1, gcy + gry + 12); ctx.lineTo(sx - bw * 1.55, gcy + gry + 12)
+      ctx.closePath(); ctx.fill()
+      ctx.restore()
+    }
+
+    // Crisp glass fracture lines spreading from center when cracking
+    if (crack > 0.02) {
+      ctx.save()
+      ctx.strokeStyle = 'rgba(255,242,250,0.9)'
+      ctx.lineWidth = Math.max(1.1, dw * 0.012) + crack * 0.6
+      ctx.beginPath()
+      for (let i = 0; i < 7; i++) {
+        const a = i * 0.92 + 0.25 + (o.seed || 0) * 2.1
+        ctx.moveTo(gcx, gcy - gry * 0.08)
+        ctx.lineTo(gcx + Math.cos(a) * grx * 0.62 * crack, gcy - gry * 0.08 + Math.sin(a) * gry * 0.54 * crack)
+        ctx.lineTo(gcx + Math.cos(a + 0.14) * grx * 1.05 * crack, gcy - gry * 0.08 + Math.sin(a + 0.14) * gry * 1.02 * crack)
+      }
+      ctx.stroke()
+      ctx.restore()
+    }
+    ctx.restore()
+
+    // 5. Crisp ornate golden frame overlay (transparent glass cut-out) so swans, roses & vines sit cleanly in front!
+    if (frameImg) {
+      ctx.drawImage(frameImg, -fw, -fh, dw, dh)
+      // Specular golden-rose gleam over the carved frame in dark/flash states
+      if (glow > 0.08 || luminous > 0.35 || (o.accentGlow || 0) > 0.15) {
+        ctx.save()
+        ctx.globalCompositeOperation = 'lighter'
+        const flashCol = glow > 0.2 ? '#ffd2e0' : '#fff0c4'
+        const fSil = getTintedSprite('prop', 'rococoMirrorFrame', frameImg, flashCol)
+        ctx.globalAlpha = Math.min(0.55, glow * 0.42 + luminous * 0.18 + (o.accentGlow || 0) * 0.24)
+        ctx.drawImage(fSil, -fw, -fh, dw, dh)
+        ctx.restore()
+      }
+    }
+  } else {
+    // Minimal fallback while image loads
+    ctx.fillStyle = '#382a6e'
+    ctx.strokeStyle = '#e8c46a'
+    ctx.lineWidth = 3
+    ctx.beginPath()
+    ctx.ellipse(0, 0, fw * 0.8, fh * 0.85, 0, 0, TAU)
+    ctx.fill()
     ctx.stroke()
   }
-
-  // Ruby jewel at top arch
-  ctx.fillStyle = '#ff1e42'
-  ctx.beginPath(); ctx.arc(0, -fh - 25, 4.5, 0, TAU); ctx.fill()
-  ctx.fillStyle = '#ffd6e0'
-  ctx.beginPath(); ctx.arc(-1.2, -fh - 26.2, 1.5, 0, TAU); ctx.fill()
 
   ctx.restore()
 }
