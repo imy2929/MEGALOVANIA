@@ -255,7 +255,7 @@ export function drawMirror(ctx, x, y, _w, h, glow, t, crack = 0, luminous = 0, o
   // Match the visual outer height of the previous gothic mirror (h + 52) unless totalH is explicitly specified
   const aspect = mirrorImg ? (mirrorImg.width / mirrorImg.height) : (438 / 964)
   const dh = o.totalH || (h + 52)
-  const dw = dh * aspect
+  const dw = o.totalW || (dh * aspect * (o.widthScale || 1))
   const fw = dw / 2
   const fh = dh / 2
 
@@ -327,17 +327,65 @@ export function drawMirror(ctx, x, y, _w, h, glow, t, crack = 0, luminous = 0, o
     if (portrait && pAlpha > 0.01) {
       const pAspect = portrait.width / portrait.height
       const zoom = o.portraitZoom || 1.0
-      const boxW = grx * 2.04
-      const boxH = gry * 2.04
-      let ph2 = boxH * zoom
-      let pw2 = ph2 * pAspect
-      if (pw2 < boxW * zoom) { pw2 = boxW * zoom; ph2 = pw2 / pAspect }
+      const fitContain = o.portraitFit === 'contain'
+      const boxW = grx * (fitContain ? 2.0 : 2.04)
+      const boxH = gry * (fitContain ? 2.0 : 2.04)
+      let pw2, ph2
+      if (fitContain) {
+        if (o.portraitBackdrop) {
+          ctx.fillStyle = o.portraitBackdrop
+          ctx.fillRect(gcx - grx - 4, gcy - gry - 4, grx * 2 + 8, gry * 2 + 8)
+        }
+        pw2 = boxW * zoom
+        ph2 = pw2 / pAspect
+        if (ph2 > boxH * zoom) { ph2 = boxH * zoom; pw2 = ph2 * pAspect }
+      } else {
+        ph2 = boxH * zoom
+        pw2 = ph2 * pAspect
+        if (pw2 < boxW * zoom) { pw2 = boxW * zoom; ph2 = pw2 / pAspect }
+      }
       const shiftX = (o.portraitShiftX || 0) * grx
       const shiftY = (o.portraitShiftY || 0) * gry
+      const px0 = gcx - pw2 / 2 + shiftX
+      const py0 = gcy - ph2 / 2 + shiftY
       ctx.save()
       ctx.globalAlpha = Math.min(1, pAlpha)
-      ctx.drawImage(portrait, gcx - pw2 / 2 + shiftX, gcy - ph2 / 2 + shiftY, pw2, ph2)
+      ctx.drawImage(portrait, px0, py0, pw2, ph2)
       ctx.restore()
+
+      // Softly blend edges of contained portrait into dark mirror glass so there are no hard rectangular seams
+      if (fitContain && o.portraitBackdrop) {
+        const fadeH = Math.max(18, ph2 * 0.09)
+        const fadeW = Math.max(12, pw2 * 0.07)
+        if (py0 > gcy - gry) {
+          const tg = ctx.createLinearGradient(0, py0 - 2, 0, py0 + fadeH)
+          tg.addColorStop(0, o.portraitBackdrop)
+          tg.addColorStop(1, 'rgba(7,3,14,0)')
+          ctx.fillStyle = tg
+          ctx.fillRect(gcx - grx - 4, gcy - gry - 4, grx * 2 + 8, (py0 - (gcy - gry)) + fadeH + 4)
+        }
+        if (py0 + ph2 < gcy + gry) {
+          const bg = ctx.createLinearGradient(0, py0 + ph2 - fadeH, 0, py0 + ph2 + 2)
+          bg.addColorStop(0, 'rgba(7,3,14,0)')
+          bg.addColorStop(1, o.portraitBackdrop)
+          ctx.fillStyle = bg
+          ctx.fillRect(gcx - grx - 4, py0 + ph2 - fadeH, grx * 2 + 8, (gcy + gry) - (py0 + ph2 - fadeH) + 4)
+        }
+        if (px0 > gcx - grx) {
+          const lg = ctx.createLinearGradient(px0 - 2, 0, px0 + fadeW, 0)
+          lg.addColorStop(0, o.portraitBackdrop)
+          lg.addColorStop(1, 'rgba(7,3,14,0)')
+          ctx.fillStyle = lg
+          ctx.fillRect(gcx - grx - 4, gcy - gry - 4, (px0 - (gcx - grx)) + fadeW + 4, gry * 2 + 8)
+        }
+        if (px0 + pw2 < gcx + grx) {
+          const rg = ctx.createLinearGradient(px0 + pw2 - fadeW, 0, px0 + pw2 + 2, 0)
+          rg.addColorStop(0, 'rgba(7,3,14,0)')
+          rg.addColorStop(1, o.portraitBackdrop)
+          ctx.fillStyle = rg
+          ctx.fillRect(px0 + pw2 - fadeW, gcy - gry - 4, (gcx + grx) - (px0 + pw2 - fadeW) + 4, gry * 2 + 8)
+        }
+      }
 
       if (o.dimOverlay > 0.005) {
         ctx.fillStyle = `rgba(6,2,14,${o.dimOverlay})`

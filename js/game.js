@@ -3158,15 +3158,15 @@ export class Game {
     this.tutorial = 0
     this.practiceTried = { move: false, jump: false, dash: false, attack: false, guard: false }
     this.portals = [
-      { id: 'boss1', x: 225, y: GROUND - 226, labelKey: 'portalBoss1', portrait: 'shigure', color: '#8a4dff', accent: '#7fe8ff', hover: 0 },
-      { id: 'boss2', x: W - 225, y: GROUND - 226, labelKey: 'portalBoss2', portrait: 'vermilla', color: '#d6234a', accent: '#ff6b8a', hover: 0 },
+      { id: 'boss1', x: 232, y: 390, labelKey: 'portalBoss1', portrait: 'shigure', color: '#8a4dff', accent: '#7fe8ff', hover: 0 },
+      { id: 'boss2', x: W - 232, y: 390, labelKey: 'portalBoss2', portrait: 'vermilla', color: '#d6234a', accent: '#ff6b8a', hover: 0 },
     ]
     this.sound.intensity = 0
     this.sound.playMusic('title')
   }
   activePortal() {
     if (this.mode !== 'practice' || !this.portals) return null
-    let best = null, bestD = 140
+    let best = null, bestD = 165
     for (const pt of this.portals) {
       const d = Math.abs(this.player.x - pt.x)
       if (d < bestD) { bestD = d; best = pt }
@@ -4508,7 +4508,8 @@ export class Game {
     const tr = this.env.t
     for (const pt of this.portals) {
       const h = pt.hover || 0
-      const totalH = 438
+      const totalH = 532
+      const widthScale = 1.46
       const fh = totalH / 2
       const x = pt.x, y = pt.y + Math.sin(t * 2 + x * 0.01) * 2
 
@@ -4523,29 +4524,33 @@ export class Game {
       ctx.strokeStyle = pt.color
       ctx.globalAlpha = 0.4 + h * 0.5
       ctx.lineWidth = 2.5 + h * 2
-      ctx.beginPath(); ctx.arc(0, 0, 150 + h * 20, 0, TAU); ctx.stroke()
+      ctx.beginPath(); ctx.arc(0, 0, 185 + h * 22, 0, TAU); ctx.stroke()
       ctx.restore()
 
       // Outer portal aura
       ctx.save()
       ctx.globalCompositeOperation = 'lighter'
-      glow(ctx, 0, 0, 250 + h * 50, pt.color, 0.22 + h * 0.3)
+      glow(ctx, 0, 0, 290 + h * 50, pt.color, 0.22 + h * 0.3)
       ctx.restore()
 
-      // Ornate Rococo Golden Swan & Rose Mirror Portal showing boss portrait reflection inside the oval glass
+      // Ornate Rococo Golden Swan & Rose Mirror Portal showing the full boss illustration inside the wide oval glass
       const img = pt.portrait ? ASSETS.portrait[pt.portrait] : null
-      drawMirror(ctx, 0, -6, 0, 0, 0, t, 0, 0.32 + h * 0.52, {
+      drawMirror(ctx, 0, -4, 0, 0, 0, t, 0, 0.32 + h * 0.52, {
         totalH,
+        widthScale,
         portrait: img,
-        portraitAlpha: 0.90 + h * 0.10,
-        dimOverlay: 0.20 * (1 - h),
+        portraitFit: 'contain',
+        portraitZoom: 0.94,
+        portraitBackdrop: '#07030e',
+        portraitAlpha: 0.94 + h * 0.06,
+        dimOverlay: 0.10 * (1 - h),
         glassSheen: false,
-        shimmerAlpha: 0.13 + h * 0.08,
+        shimmerAlpha: 0.12 + h * 0.08,
         accentGlow: 0.16 + h * 0.65,
         accentColor: pt.accent,
         auraColor: pt.color,
         auraAlpha: 0.14 + h * 0.22,
-        haloScale: 1.04 + h * 0.14,
+        haloScale: 1.02 + h * 0.12,
         seed: pt.x * 0.01,
       })
 
@@ -4554,22 +4559,22 @@ export class Game {
       ctx.font = font(20, 800)
       ctx.lineWidth = 5
       ctx.strokeStyle = 'rgba(8,3,16,0.92)'
-      ctx.strokeText(tr(pt.labelKey), 0, fh + 24)
+      ctx.strokeText(tr(pt.labelKey), 0, fh + 20)
       ctx.fillStyle = h > 0.3 ? '#ffffff' : '#e9dcff'
-      ctx.fillText(tr(pt.labelKey), 0, fh + 24)
+      ctx.fillText(tr(pt.labelKey), 0, fh + 20)
 
-      // Interactive prompt when Noctia stands in front of the mirror (floats cleanly above the crown, clear of Noctia & key chips)
+      // Interactive prompt when Noctia stands in front of the mirror (floats cleanly at lower rim, below Noctia's feet and above nameplate)
       if (h > 0.1) {
-        const bob = Math.sin(t * 7) * 4
+        const bob = Math.sin(t * 7) * 3.5
         ctx.globalAlpha = h
-        ctx.fillStyle = 'rgba(12,4,22,0.9)'
-        roundRect(ctx, -95, -fh - 46 + bob, 190, 32, 4); ctx.fill()
+        ctx.fillStyle = 'rgba(12,4,22,0.92)'
+        roundRect(ctx, -95, fh - 34 + bob, 190, 30, 4); ctx.fill()
         ctx.strokeStyle = pt.accent
         ctx.lineWidth = 1.6
         ctx.stroke()
         ctx.font = font(14, 700)
         ctx.fillStyle = '#ffd166'
-        ctx.fillText(tr('portalEnter'), 0, -fh - 25 + bob)
+        ctx.fillText(tr('portalEnter'), 0, fh - 14 + bob)
       }
       ctx.restore()
     }
