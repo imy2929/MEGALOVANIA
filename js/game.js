@@ -105,7 +105,7 @@ function drawStarBurst(ctx, x, y, r, color = '#7fe8ff', alpha = 1) {
 // =====================================================================
 const PC = {
   accel: 3000, airAccel: 2300, maxRun: 340, friction: 2600, airFriction: 520,
-  gravity: 2300, jumpV: 800, djumpV: 730, maxFall: 1150,
+  gravity: 2300, jumpV: 912, djumpV: 832, maxFall: 1150,
   dashV: 860, dashT: 0.17, dashCD: 0.3, dashIF: 0.16, parryWin: 0.24,
 }
 
