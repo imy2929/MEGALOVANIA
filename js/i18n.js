@@ -31,7 +31,7 @@ export const messages = {
     // practice hub
     practiceStage: '序夜　操作練習の回廊',
     practiceHint: '自由に操作を練習できます。鏡の前で Enter、または下のボタン（1・2キー）からボスへ挑めます。',
-    portalEnter: '↑ / Enter で挑む',
+    portalEnter: 'Enter で挑む',
     portalBoss1: '第一夜　シグレ',
     portalBoss2: '第二夜　ヴェルミラ',
     btnBoss1: '[1] シグレと戦う',
@@ -113,7 +113,7 @@ export const messages = {
     // practice hub
     practiceStage: 'Prologue — Sanctuary of Practice',
     practiceHint: 'Practice controls freely. Press Enter at a mirror, or pick a boss below (keys 1–2).',
-    portalEnter: '↑ / Enter to Challenge',
+    portalEnter: 'Enter to Challenge',
     portalBoss1: 'Night I — Shigure',
     portalBoss2: 'Night II — Vermilla',
     btnBoss1: '[1] Fight Shigure',

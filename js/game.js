@@ -1966,7 +1966,7 @@ export class Game {
     this.stage = -1
     this.mode = 'practice'
     this.player.reset()
-    this.player.x = 220
+    this.player.x = W / 2
     this.boss = null
     this.hazards = []
     this.particles = []
@@ -1997,15 +1997,15 @@ export class Game {
     this.tutorial = 0
     this.practiceTried = { move: false, jump: false, dash: false, attack: false, guard: false }
     this.portals = [
-      { id: 'boss1', x: 600, y: GROUND - 105, labelKey: 'portalBoss1', portrait: 'shigure', color: '#8a4dff', accent: '#7fe8ff', hover: 0 },
-      { id: 'boss2', x: 940, y: GROUND - 105, labelKey: 'portalBoss2', portrait: 'vermilla', color: '#d6234a', accent: '#ff6b8a', hover: 0 },
+      { id: 'boss1', x: 225, y: GROUND - 226, labelKey: 'portalBoss1', portrait: 'shigure', color: '#8a4dff', accent: '#7fe8ff', hover: 0 },
+      { id: 'boss2', x: W - 225, y: GROUND - 226, labelKey: 'portalBoss2', portrait: 'vermilla', color: '#d6234a', accent: '#ff6b8a', hover: 0 },
     ]
     this.sound.intensity = 0
     this.sound.playMusic('title')
   }
   activePortal() {
     if (this.mode !== 'practice' || !this.portals) return null
-    let best = null, bestD = 82
+    let best = null, bestD = 140
     for (const pt of this.portals) {
       const d = Math.abs(this.player.x - pt.x)
       if (d < bestD) { bestD = d; best = pt }
@@ -2513,7 +2513,7 @@ export class Game {
       if (p.attackKind === 3) this.practiceTried.attack = true
       if (p.guarding) this.practiceTried.guard = true
       for (const pt of this.portals) {
-        const near = Math.abs(p.x - pt.x) < 82
+        const near = Math.abs(p.x - pt.x) < 140
         pt.hover = lerp(pt.hover, near ? 1 : 0, Math.min(1, dt * 10))
       }
     }
@@ -2840,9 +2840,9 @@ export class Game {
     const tr = this.env.t
     for (const pt of this.portals) {
       const h = pt.hover || 0
-      const w = 104, ht = 166
+      const w = 270, ht = 395
       const fw = w / 2, fh = ht / 2
-      const x = pt.x, y = pt.y + Math.sin(t * 2 + x * 0.01) * 3
+      const x = pt.x, y = pt.y + Math.sin(t * 2 + x * 0.01) * 2
 
       ctx.save()
       ctx.translate(x, y)
@@ -2855,13 +2855,13 @@ export class Game {
       ctx.strokeStyle = pt.color
       ctx.globalAlpha = 0.4 + h * 0.5
       ctx.lineWidth = 2.5 + h * 2
-      ctx.beginPath(); ctx.arc(0, 0, 62 + h * 14, 0, TAU); ctx.stroke()
+      ctx.beginPath(); ctx.arc(0, 0, 150 + h * 20, 0, TAU); ctx.stroke()
       ctx.restore()
 
       // Outer portal aura
       ctx.save()
       ctx.globalCompositeOperation = 'lighter'
-      glow(ctx, 0, 0, 110 + h * 35, pt.color, 0.28 + h * 0.36)
+      glow(ctx, 0, 0, 260 + h * 50, pt.color, 0.22 + h * 0.3)
       ctx.restore()
 
       // Ornate gothic arched mirror portal
@@ -2874,7 +2874,7 @@ export class Game {
         ctx.lineTo(pw, ph)
         ctx.closePath()
       }
-      arch(fw + 9, fh + 9, 26)
+      arch(fw + 12, fh + 12, 34)
       const fg = ctx.createLinearGradient(-fw, -fh - 26, fw, fh)
       fg.addColorStop(0, '#3a2a54')
       fg.addColorStop(0.35, h > 0.3 ? '#ffe090' : '#d4b46a')
@@ -2887,18 +2887,24 @@ export class Game {
       ctx.stroke()
 
       // Clipped glass portal interior showing boss portrait reflection!
-      arch(fw, fh, 16)
+      arch(fw, fh, 22)
       ctx.fillStyle = '#0c0618'
       ctx.fill()
       ctx.save()
       ctx.clip()
       const img = pt.portrait ? ASSETS.portrait[pt.portrait] : null
       if (img) {
+        // cover the whole arch, keep the picture's proportions
         const aspect = img.width / img.height
-        const dh = ht * 1.15
-        const dw = dh * aspect
-        ctx.globalAlpha = 0.65 + h * 0.35
-        ctx.drawImage(img, -dw / 2, -dh * 0.45, dw, dh)
+        let dh = ht + 22
+        let dw = dh * aspect
+        if (dw < w) { dw = w; dh = dw / aspect }
+        ctx.globalAlpha = 0.88 + h * 0.12
+        ctx.drawImage(img, -dw / 2, -fh - 22, dw, dh)
+        // dim slightly when Noctia is away, brighten when she stands in front
+        ctx.globalAlpha = 1
+        ctx.fillStyle = `rgba(6,2,14,${0.22 * (1 - h)})`
+        ctx.fillRect(-fw, -fh - 30, w, ht + 40)
       } else {
         // Twin flame gradient for Boss Rush portal
         const bg = ctx.createLinearGradient(-fw, -fh, fw, fh)
@@ -2914,35 +2920,35 @@ export class Game {
       }
       // Sweeping glass shimmer
       ctx.globalCompositeOperation = 'lighter'
-      ctx.fillStyle = 'rgba(255,255,255,0.26)'
-      const sx = ((t * 52 + x) % (w * 2.8)) - w * 1.4
+      ctx.fillStyle = 'rgba(255,255,255,0.1)'
+      const sx = ((t * 70 + x) % (w * 2.8)) - w * 1.4
       ctx.beginPath()
-      ctx.moveTo(sx, -fh - 24); ctx.lineTo(sx + 14, -fh - 24)
-      ctx.lineTo(sx - 26, fh + 10); ctx.lineTo(sx - 40, fh + 10)
+      ctx.moveTo(sx, -fh - 30); ctx.lineTo(sx + 30, -fh - 30)
+      ctx.lineTo(sx - 90, fh + 10); ctx.lineTo(sx - 120, fh + 10)
       ctx.closePath(); ctx.fill()
       ctx.restore()
 
-      // Floating nameplate above mirror
+      // Nameplate under the mirror (the top of the screen holds the practice HUD)
       ctx.textAlign = 'center'
-      ctx.font = font(16, 800)
-      ctx.lineWidth = 4
+      ctx.font = font(20, 800)
+      ctx.lineWidth = 5
       ctx.strokeStyle = 'rgba(8,3,16,0.92)'
-      ctx.strokeText(tr(pt.labelKey), 0, -fh - 38)
+      ctx.strokeText(tr(pt.labelKey), 0, fh + 46)
       ctx.fillStyle = h > 0.3 ? '#ffffff' : '#e9dcff'
-      ctx.fillText(tr(pt.labelKey), 0, -fh - 38)
+      ctx.fillText(tr(pt.labelKey), 0, fh + 46)
 
       // Interactive prompt when Noctia stands in front of the mirror!
       if (h > 0.1) {
         const bob = Math.sin(t * 7) * 4
         ctx.globalAlpha = h
         ctx.fillStyle = 'rgba(12,4,22,0.88)'
-        roundRect(ctx, -96, -fh - 90 + bob, 192, 32, 4); ctx.fill()
+        roundRect(ctx, -110, -fh + 6 + bob, 220, 34, 4); ctx.fill()
         ctx.strokeStyle = pt.accent
         ctx.lineWidth = 1.6
         ctx.stroke()
-        ctx.font = font(14, 700)
+        ctx.font = font(15, 700)
         ctx.fillStyle = '#ffd166'
-        ctx.fillText(tr('portalEnter'), 0, -fh - 69 + bob)
+        ctx.fillText(tr('portalEnter'), 0, -fh + 29 + bob)
       }
       ctx.restore()
     }
@@ -3163,11 +3169,13 @@ export class Game {
     ctx.fillStyle = '#07030f'
     ctx.fillRect(0, cy - bandH, W, bandH * 2)
     // Zooming & sliding anime portrait inside the strip
+    // keep the portrait's proportions and centre the face (PORTRAIT_FOCUS) in the strip
     const scale = 0.85 + p * 0.08
-    const dw = W * scale
-    const dh = H * scale
+    const focus = PORTRAIT_FOCUS[c.who] || [0.5, 0.4]
+    const dw = W * 0.82 * scale
+    const dh = dw * (img.height / img.width)
     const slideX = (1 - enter) * 140
-    ctx.drawImage(img, (W - dw) / 2 + slideX, cy - dh * 0.44, dw, dh)
+    ctx.drawImage(img, W / 2 - dw * focus[0] + slideX, cy - dh * focus[1], dw, dh)
     // Subtle dark gradient vignette on left/right so text stays crisp
     const vg = ctx.createLinearGradient(0, 0, W, 0)
     vg.addColorStop(0, 'rgba(5,2,12,0.88)')
@@ -3566,6 +3574,8 @@ export function fmtTime(s) {
   const sec = s - m * 60
   return `${m}:${sec < 10 ? '0' : ''}${sec.toFixed(2)}`
 }
+// where the face is in each portrait (fraction of width, height): the cut-in strip centres on it
+const PORTRAIT_FOCUS = { shigure: [0.52, 0.2], vermilla: [0.68, 0.6] }
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath()
   ctx.moveTo(x + r, y)
