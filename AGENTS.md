@@ -1,6 +1,6 @@
 # 紅夜のロンド / Crimson Rondo
 
-2D 横スクロールのボスラッシュアクション（ヴァンパイアテーマ）。Canvas 2D、ビルドなしの ES modules。
+2D 横スクロールのボス戦アクション（ヴァンパイアテーマ）。練習場から2体のボスに個別に挑む（連戦のボスラッシュはなし）。Canvas 2D、ビルドなしの ES modules。
 
 ## 構成
 - `index.html` / `style.css` — DOM の画面（タイトル、キーコンフィグ、ポーズ、リザルト）
@@ -12,6 +12,7 @@
   足元のアンカーとサイズは sprites/manifest.json）
 - `js/audio.js` — Web Audio のシンセ BGM（シーン別）と効果音
 - `js/i18n.js` — 日本語・英語の辞書
+- `docs/art-prompts.md` — ボスのスプライト・肖像を作り直すためのプロンプトと納品ルール（参照画像は `docs/ref/`）
 
 絵はユーザーが GitHub（https://github.com/imy2929/MEGALOVANIA、Palcade と紐づけ済み）側で作った画像に差し替え済み。
 音（BGM・効果音）はまだ Web Audio のシンセで、コードで作っている。新しい画像は既存のスプライトとタッチを揃える。

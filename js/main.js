@@ -113,13 +113,13 @@ const DEFAULT_KEYS = {
   pause: ['Escape', 'KeyP'],
 }
 let keys = structuredClone(DEFAULT_KEYS)
-let best = null
+let best = {}
 try {
   const saved = await palcade.gameservice.save.get('keys')
   if (saved && typeof saved === 'object') {
     for (const a of ACTIONS) if (Array.isArray(saved[a])) keys[a] = [saved[a][0] || '', saved[a][1] || '']
   }
-  best = await palcade.gameservice.save.get('best')
+  best = (await palcade.gameservice.save.get('bestByBoss')) || {}
 } catch (e) {
   console.warn('save load failed', e)
 }
@@ -352,13 +352,11 @@ function saveKeys() {
 // ---------- practice boss-picker dock ----------
 $('btnPickBoss1').onclick = () => challenge('boss1')
 $('btnPickBoss2').onclick = () => challenge('boss2')
-$('btnPickRush').onclick = () => challenge('rush')
 
 window.addEventListener('keydown', (e) => {
   if (screen !== 'play' || !game || game.mode !== 'practice') return
   if (e.code === 'Digit1' || e.code === 'Numpad1') { e.preventDefault(); challenge('boss1') }
   else if (e.code === 'Digit2' || e.code === 'Numpad2') { e.preventDefault(); challenge('boss2') }
-  else if (e.code === 'Digit3' || e.code === 'Numpad3') { e.preventDefault(); challenge('rush') }
   else if (e.code === 'ArrowUp' || e.code === 'Enter') {
     const pt = game.activePortal()
     if (pt) { e.preventDefault(); challenge(pt.id) }
@@ -394,7 +392,8 @@ function renderText() {
   $('btnKeys').textContent = t('keyConfig')
   $('btnLang').textContent = `${t('language')} : ${text.locale === 'ja' ? '日本語' : 'English'}`
   $('controlsHint').textContent = t('controlsHint', labels())
-  $('bestTime').textContent = best && best.time ? t('best', { time: fmtTime(best.time) }) : t('noBest')
+  const bt = (k) => (best[k] && best[k].time ? fmtTime(best[k].time) : '―')
+  $('bestTime').textContent = t('best', { boss1: bt('boss1'), boss2: bt('boss2') })
   $('kcTitle').textContent = t('kcTitle')
   $('kcPad').textContent = t('kcPad')
   $('btnKcReset').textContent = t('kcReset')
@@ -407,7 +406,6 @@ function renderText() {
   $('btnPauseTitle').textContent = t('toTitle')
   $('btnPickBoss1').textContent = t('btnBoss1')
   $('btnPickBoss2').textContent = t('btnBoss2')
-  $('btnPickRush').textContent = t('btnRush')
   $('btnPause').setAttribute('aria-label', t('paused'))
   renderResult()
   if (screen === 'interlude') $('interText').textContent = t('nextNight')
@@ -417,8 +415,7 @@ text.onChange(renderText)
 // ---------------- game flow ----------------
 let game = null
 let runId = null
-let runMode = 'rush' // 'single' | 'rush'
-let lastChallenge = 'rush'
+let lastChallenge = 'boss1'
 let bossSnapshot = null
 let continues = 0
 let lastResult = null
@@ -437,15 +434,7 @@ const env = {
   onBossDefeated(i) {
     if (runId) analytics.logFunnelStep('Run', runId, i + 2, i === 0 ? 'Beat Shigure' : 'Beat Vermilla')
     analytics.logOnboardingFunnelStep(i + 3, i === 0 ? 'Beat boss 1' : 'Beat boss 2')
-    if (runMode === 'rush' && i === 0) {
-      showScreen('interlude')
-      updatePracticeBar()
-      $('interText').textContent = t('nextNight')
-      interT = 0
-      sound.play('bell')
-    } else {
-      finishRun(true)
-    }
+    finishRun(true)
   },
   onLose() {
     finishRun(false)
@@ -473,7 +462,6 @@ async function challenge(choice) {
   if (busy) return
   busy = true
   lastChallenge = choice
-  runMode = choice === 'rush' ? 'rush' : 'single'
   sound.resume()
   sound.play('confirm')
   try {
@@ -550,13 +538,12 @@ async function finishRun(win) {
   let newBest = false
   if (win) {
     sound.sting('win')
-    if (runMode === 'rush') {
-      if (!best || !best.time || s.time < best.time) {
-        newBest = true
-        best = { time: s.time, rank }
-        palcade.gameservice.save.set('best', best).catch((e) => console.warn(e))
-      }
-      palcade.gameservice.scores.submit(Math.round(s.time * 1000), { order: 'asc' }).catch((e) => console.warn(e))
+    const key = game.stage === 1 ? 'boss2' : 'boss1'
+    const prev = best[key]
+    if (!prev || !prev.time || s.time < prev.time) {
+      newBest = true
+      best[key] = { time: s.time, rank }
+      palcade.gameservice.save.set('bestByBoss', best).catch((e) => console.warn(e))
     }
     if (runId) analytics.logFunnelStep('Run', runId, 4, 'Cleared')
   } else {

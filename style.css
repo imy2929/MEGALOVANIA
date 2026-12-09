@@ -56,7 +56,7 @@ html, body {
 .item.sel::after { right: 8px; }
 .item.primary { font-size: 25px; }
 .item.small { font-size: 17px; padding: 8px 18px; }
-.best { position: absolute; left: 760px; width: 320px; top: 540px; text-align: center; font-size: 16px; color: #f0cf78; letter-spacing: 0.12em; text-shadow: 0 2px 8px #000; }
+.best { position: absolute; left: 700px; width: 440px; white-space: nowrap; top: 540px; text-align: center; font-size: 16px; color: #f0cf78; letter-spacing: 0.12em; text-shadow: 0 2px 8px #000; }
 .hint {
   position: absolute; left: 0; right: 0; bottom: 16px; text-align: center; font-size: 15px; color: #dfd2f5;
   font-family: "Shippori Mincho B1", "Cinzel", serif; letter-spacing: 0.06em; text-shadow: 0 1px 6px #000, 0 0 12px #000;

@@ -1997,9 +1997,8 @@ export class Game {
     this.tutorial = 0
     this.practiceTried = { move: false, jump: false, dash: false, attack: false, guard: false }
     this.portals = [
-      { id: 'boss1', x: 520, y: GROUND - 105, labelKey: 'portalBoss1', portrait: 'shigure', color: '#8a4dff', accent: '#7fe8ff', hover: 0 },
-      { id: 'boss2', x: 790, y: GROUND - 105, labelKey: 'portalBoss2', portrait: 'vermilla', color: '#d6234a', accent: '#ff6b8a', hover: 0 },
-      { id: 'rush', x: 1060, y: GROUND - 105, labelKey: 'portalRush', portrait: null, color: '#e8c46a', accent: '#ff4a70', hover: 0 },
+      { id: 'boss1', x: 600, y: GROUND - 105, labelKey: 'portalBoss1', portrait: 'shigure', color: '#8a4dff', accent: '#7fe8ff', hover: 0 },
+      { id: 'boss2', x: 940, y: GROUND - 105, labelKey: 'portalBoss2', portrait: 'vermilla', color: '#d6234a', accent: '#ff6b8a', hover: 0 },
     ]
     this.sound.intensity = 0
     this.sound.playMusic('title')
