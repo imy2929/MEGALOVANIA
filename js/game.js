@@ -106,7 +106,7 @@ function drawStarBurst(ctx, x, y, r, color = '#7fe8ff', alpha = 1) {
 const PC = {
   accel: 3000, airAccel: 2300, maxRun: 340, friction: 2600, airFriction: 520,
   gravity: 2300, jumpV: 912, djumpV: 832, maxFall: 1150,
-  dashV: 860, dashT: 0.17, dashCD: 0.3, dashIF: 0.16, parryWin: 0.24,
+  dashV: 1118, dashT: 0.17, dashCD: 0.15, dashIF: 0.16, parryWin: 0.24,
 }
 
 class Player {
@@ -119,7 +119,7 @@ class Player {
     this.x = 260; this.y = GROUND; this.vx = 0; this.vy = 0
     this.dir = 1; this.onGround = true; this.jumps = 0; this.airDashes = 1
     this.hp = 100; this.maxHp = 100; this.hpShown = 100; this.hpHold = 0
-    this.dashT = 0; this.dashCD = 0; this.dashIF = 0; this.dashDir = 1; this.dashMileIdx = 0
+    this.dashT = 0; this.dashCD = 0; this.dashIF = 0; this.dashBuf = 0; this.dashDir = 1; this.dashMileIdx = 0
     this.attackT = -1; this.attackKind = 0; this.combo = 0; this.comboWindow = 0; this.hitSet = new Set()
     this.guarding = false; this.parryT = 0; this.guardFlash = 0; this.guardComboT = 0
     this.crouch = false
@@ -192,7 +192,11 @@ class Player {
     this.crouch = control && inp.down && this.onGround && !this.guarding && this.dashT <= 0 && this.attackT < 0
 
     // ---- dash ----
-    if (control && inp.dashP && this.dashCD <= 0 && (this.onGround || this.airDashes > 0)) {
+    // a press slightly before the dash is ready is kept for a moment (like the jump buffer)
+    if (control && inp.dashP) this.dashBuf = 0.15
+    this.dashBuf = Math.max(0, (this.dashBuf || 0) - dt)
+    if (control && this.dashBuf > 0 && this.dashCD <= 0 && this.dashT <= 0 && (this.onGround || this.airDashes > 0)) {
+      this.dashBuf = 0
       const d = ix !== 0 ? Math.sign(ix) : this.dir
       this.dir = d
       this.dashDir = d
